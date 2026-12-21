@@ -1,0 +1,1 @@
+"""Excel operations module for AutoExcel."""
