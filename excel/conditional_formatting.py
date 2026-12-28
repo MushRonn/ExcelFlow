@@ -5,6 +5,8 @@ Handles applying conditional formatting rules to cells.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from automation.input_controller import InputController
 
 

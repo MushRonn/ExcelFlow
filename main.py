@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import sys
 import os
+import threading
+import webbrowser
+from typing import Optional
 
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -30,6 +33,10 @@ from config import (
     KILO_API_KEY,
     OPENAI_API_KEY,
     DEFAULT_PROVIDER,
+    DEFAULT_MODEL_CLAUDE,
+    DEFAULT_MODEL_GEMINI,
+    DEFAULT_MODEL_KILO,
+    DEFAULT_MODEL_OPENAI,
 )
 from core.task_manager import TaskManager
 from core.events import EventBus
@@ -39,6 +46,17 @@ from safety.controller import PauseController
 from safety.input_gate import input_gate
 from safety.focus_guard import focus_guard
 from interface.window import MainWindow
+
+
+def _default_model_for_provider(provider_name: str) -> str:
+    """Return the default model for a given provider."""
+    defaults = {
+        "anthropic": DEFAULT_MODEL_CLAUDE,
+        "gemini": DEFAULT_MODEL_GEMINI,
+        "kilo": DEFAULT_MODEL_KILO,
+        "openai": DEFAULT_MODEL_OPENAI,
+    }
+    return defaults.get(provider_name, DEFAULT_MODEL_CLAUDE)
 
 
 def create_app() -> QApplication:
@@ -51,6 +69,8 @@ def create_app() -> QApplication:
 
 def create_agent(
     provider_name: str = DEFAULT_PROVIDER,
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
 ) -> Agent:
     """Create the autonomous agent with all dependencies."""
     task_manager = TaskManager()
@@ -74,13 +94,41 @@ def create_agent(
         safety_enabled=True,
     )
 
+    # Resolve model default if not provided
+    if model is None:
+        model = _default_model_for_provider(provider_name)
+
     agent = Agent(
         task_manager=task_manager,
         event_bus=event_bus,
         config=config,
+        provider_name=provider_name,
+        model=model,
+        api_key=api_key,
     )
 
     return agent
+
+
+def _run_kilo_oauth_flow(provider, callback) -> None:
+    """Run the Kilo OAuth 2.1 flow in a background thread.
+
+    Steps:
+    1. Start the authorization flow to get the authorization URL and state.
+    2. Open the URL in the user's default browser.
+    3. Wait for the OAuth callback on the loopback listener.
+    4. Exchange the authorization code for tokens.
+    5. Invoke the callback with the result.
+    """
+    try:
+        auth_url, state = provider.start_oauth_flow()
+        webbrowser.open(auth_url)
+
+        code = provider.oauth_client.wait_for_callback(state)
+        token_data = provider.complete_oauth_flow(code)
+        callback({"success": True, "token_data": token_data})
+    except Exception as exc:  # noqa: BLE001
+        callback({"success": False, "error": str(exc)})
 
 
 def main() -> None:
@@ -91,7 +139,7 @@ def main() -> None:
     window = MainWindow()
     window.show()
 
-    # Create the agent
+    # Create the agent with default provider
     agent = create_agent()
 
     # Connect UI signals to agent
@@ -105,19 +153,65 @@ def main() -> None:
     def on_task_stop():
         agent.stop()
 
+    def on_kilo_oauth_result(result: dict):
+        """Handle the result of a Kilo OAuth flow."""
+        if result.get("success"):
+            window.log_message("Kilo OAuth connection established", "SUCCESS")
+            window.settings_panel.set_settings({
+                "provider": "kilo",
+                "kilo_connected": True,
+            })
+        else:
+            error = result.get("error", "Unknown error")
+            window.log_message(f"Kilo OAuth connection failed: {error}", "ERROR")
+            window.settings_panel.set_settings({
+                "provider": "kilo",
+                "kilo_connected": False,
+            })
+
     def on_settings_changed(settings: dict):
         action = settings.get("action")
+
         if action == "kilo_connect":
-            window.log_message("Kilo OAuth connect requested - opening browser for authorization")
-            window.log_message("Please complete the OAuth flow in your browser")
-            return
-        if action == "kilo_disconnect":
-            window.log_message("Kilo disconnect requested")
+            # Reconfigure agent to use Kilo provider
+            agent.reconfigure(provider_name="kilo")
+
+            # Get the Kilo provider from the agent
+            provider = agent.get_provider()
+
+            if not hasattr(provider, "oauth_client"):
+                window.log_message("Kilo provider not available", "ERROR")
+                return
+
+            # Run OAuth flow in a background thread to avoid freezing the GUI
+            thread = threading.Thread(
+                target=_run_kilo_oauth_flow,
+                args=(provider, on_kilo_oauth_result),
+                daemon=True,
+            )
+            thread.start()
             return
 
+        if action == "kilo_disconnect":
+            provider = agent.get_provider()
+            if hasattr(provider, "disconnect"):
+                provider.disconnect()
+            agent.reconfigure(provider_name=DEFAULT_PROVIDER)
+            window.log_message("Kilo disconnected", "INFO")
+            window.settings_panel.set_settings({
+                "provider": DEFAULT_PROVIDER,
+                "kilo_connected": False,
+            })
+            return
+
+        # Regular settings change: provider, model, api_key
         provider = settings.get("provider", DEFAULT_PROVIDER)
+        model = settings.get("model")
         api_key = settings.get("api_key", "")
-        window.log_message(f"Settings updated: provider={provider}")
+
+        # Reconfigure the running agent without losing the current task
+        agent.reconfigure(provider_name=provider, model=model, api_key=api_key)
+        window.log_message(f"Settings updated: provider={provider}", "INFO")
 
     window.task_panel.start_requested.connect(on_task_start)
     window.task_panel.pause_requested.connect(on_task_pause)

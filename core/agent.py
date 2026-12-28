@@ -54,6 +54,9 @@ class Agent:
         task_manager: TaskManager,
         event_bus: Optional[EventBus] = None,
         config: Optional[AgentConfig] = None,
+        provider_name: Optional[str] = None,
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
     ) -> None:
         self.task_manager = task_manager
         self.event_bus = event_bus or EventBus()
@@ -66,6 +69,73 @@ class Agent:
         self._current_action: Optional[ActionResult] = None
         self._action_history: list[ActionResult] = []
         self._lock = threading.Lock()
+        self._brain_lock = threading.Lock()
+        self._provider_name = provider_name
+        self._model = model
+        self._api_key = api_key or ""
+        self._brain: Optional[Any] = None
+
+    @property
+    def provider_name(self) -> Optional[str]:
+        return self._provider_name
+
+    @property
+    def model(self) -> Optional[str]:
+        return self._model
+
+    def get_provider_info(self) -> dict[str, Any]:
+        """Return the currently configured provider information."""
+        return {
+            "provider": self._provider_name,
+            "model": self._model,
+            "has_api_key": bool(self._api_key),
+        }
+
+    def reconfigure(
+        self,
+        provider_name: Optional[str] = None,
+        model: Optional[str] = None,
+        api_key: Optional[str] = None,
+    ) -> None:
+        """Reconfigure the agent's AI provider.
+
+        Safe to call while the agent is idle.  If the agent is running,
+        the new configuration takes effect on the next planning cycle.
+        """
+        with self._brain_lock:
+            changed = False
+            if provider_name is not None and provider_name != self._provider_name:
+                self._provider_name = provider_name
+                changed = True
+            if model is not None and model != self._model:
+                self._model = model
+                changed = True
+            if api_key is not None and api_key != self._api_key:
+                self._api_key = api_key or ""
+                changed = True
+            if changed:
+                self._brain = None  # force rebuild on next plan cycle
+
+    def _get_brain(self) -> Any:
+        """Get or create the AI brain with the current provider configuration."""
+        from ai.brain import Brain
+
+        with self._brain_lock:
+            if self._brain is None:
+                self._brain = Brain(
+                    provider_name=self._provider_name,
+                    model=self._model,
+                    api_key=self._api_key,
+                )
+            return self._brain
+
+    def get_brain(self) -> Any:
+        """Public accessor for the AI brain (creates it if needed)."""
+        return self._get_brain()
+
+    def get_provider(self) -> Any:
+        """Return the configured AI provider (creates brain if needed)."""
+        return self._get_brain().provider
 
     def start(self, instruction: str) -> bool:
         """Start executing a natural-language instruction."""
@@ -161,9 +231,7 @@ class Agent:
 
     def _plan(self, instruction: str, observation: dict[str, Any]) -> dict[str, Any]:
         """Determine the next action based on observation."""
-        from ai.brain import Brain
-
-        brain = Brain()
+        brain = self._get_brain()
         plan = brain.plan_next_action(instruction, observation)
         return plan
 

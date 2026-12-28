@@ -21,11 +21,13 @@ class Brain:
         self,
         provider_name: Optional[str] = None,
         model: Optional[str] = None,
+        api_key: Optional[str] = None,
         memory: Optional[Memory] = None,
     ) -> None:
         self.provider = ProviderFactory.create_provider(
             provider_name=provider_name,
             model=model,
+            api_key=api_key,
         )
         self.planner = Planner(self.provider)
         self.memory = memory or Memory()

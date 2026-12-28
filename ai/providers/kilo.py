@@ -125,9 +125,12 @@ class KiloProvider(AIProvider):
         """
         return self.oauth_client.start_authorization_flow()
 
-    def complete_oauth_flow(self, code: str) -> None:
-        """Complete the OAuth flow with an authorization code."""
-        self.oauth_client.exchange_code_for_tokens(code)
+    def complete_oauth_flow(self, code: str):
+        """Complete the OAuth flow with an authorization code.
+
+        Returns the KiloTokenData after exchanging the code for tokens.
+        """
+        return self.oauth_client.exchange_code_for_tokens(code)
 
     def disconnect(self) -> None:
         """Disconnect from Kilo - revoke tokens and clear storage."""

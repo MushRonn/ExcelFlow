@@ -220,6 +220,7 @@ class KiloOAuthClient:
                 refresh_token_expires_in=token_data.refresh_token_expires_in,
                 expires_in=token_data.expires_in,
                 scope=token_data.scope,
+                client_id=token_data.client_id,
             )
         except CredentialStoreError as exc:
             raise KiloOAuthError(f"Failed to store credentials: {exc}") from exc
@@ -305,14 +306,33 @@ class KiloOAuthClient:
         self.client_id = client_id
         return client_id
 
+    def _find_free_port(self) -> int:
+        """Find a free ephemeral port on loopback for the OAuth callback."""
+        import socket
+
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        return port
+
     def start_authorization_flow(self) -> tuple[str, str]:
         """Start the OAuth 2.1 authorization code flow with PKCE.
 
         Returns (authorization_url, state) so the caller can open the URL
         in the user's browser and verify the returned state.
+
+        The redirect URI is bound to a free ephemeral port *before* the
+        authorization URL is generated, so the URI used in the auth request
+        matches the URI the loopback listener will accept.
         """
         if not self.client_id:
             self.register_client()
+
+        # Bind the redirect URI to a free ephemeral port before generating
+        # the authorization URL, so the two match exactly.
+        port = self._find_free_port()
+        self.redirect_uri = f"http://127.0.0.1:{port}/callback"
 
         code_verifier = generate_code_verifier()
         code_challenge = generate_code_challenge(code_verifier)
@@ -344,17 +364,9 @@ class KiloOAuthClient:
         self._callback_event = threading.Event()
         _CallbackHandler.received_event = self._callback_event
 
-        # Find a free ephemeral port on loopback
-        import socket
-
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-        sock.close()
-
-        callback_uri = f"http://127.0.0.1:{port}/callback"
-        # Update redirect URI to match the actual port used
-        self.redirect_uri = callback_uri
+        # The redirect URI was already bound to a free port in
+        # start_authorization_flow(); use that same port here.
+        port = int(self.redirect_uri.split(":")[1].split("/")[0])
 
         self._server = HTTPServer(("127.0.0.1", port), _CallbackHandler)
         server_thread = threading.Thread(target=self._server.serve_forever, daemon=True)

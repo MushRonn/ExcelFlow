@@ -111,11 +111,12 @@ class CredentialStore:
         refresh_token_expires_in: Optional[int],
         expires_in: Optional[int],
         scope: str,
+        client_id: Optional[str] = None,
     ) -> None:
         """Store OAuth tokens securely in Windows Credential Manager.
 
         The CredentialBlob stores a null-separated set of fields:
-        access_token\0refresh_token\0refresh_token_expires_in\0expires_in\0scope\0
+        access_token\0refresh_token\0refresh_token_expires_in\0expires_in\0scope\0client_id\0
         """
         fields = [
             access_token,
@@ -123,6 +124,7 @@ class CredentialStore:
             str(refresh_token_expires_in or ""),
             str(expires_in or ""),
             scope,
+            client_id or "",
         ]
         blob = "\0".join(fields).encode("utf-16-le")
 
@@ -182,6 +184,7 @@ class CredentialStore:
             )
             expires_in = int(parts[3]) if parts[3] else None
             scope = parts[4]
+            client_id = parts[5] if len(parts) > 5 and parts[5] else None
 
             return {
                 "access_token": access_token,
@@ -189,6 +192,7 @@ class CredentialStore:
                 "refresh_token_expires_in": refresh_token_expires_in,
                 "expires_in": expires_in,
                 "scope": scope,
+                "client_id": client_id,
             }
         finally:
             _advapi32.CredFree(cred_ptr)
