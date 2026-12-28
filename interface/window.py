@@ -74,29 +74,37 @@ class MainWindow(QMainWindow):
         self.settings_panel.settings_changed.connect(self._on_settings_changed)
 
     def _on_task_start(self, instruction: str) -> None:
-        self.log_panel.info(f"Task started: {instruction}")
-        self.task_panel.set_running(True)
-        self.status_bar.showMessage("Task running...")
-        # This will be connected to the automation engine
-        self._emit_task_started(instruction)
+        """Handle task start request from the UI.
+
+        Only updates the UI to STARTING state. The agent will confirm
+        RUNNING state via its event bus, which is connected in main.py.
+        """
+        instruction = instruction.strip()
+        if not instruction:
+            self.log_panel.warning("Cannot start task with empty instruction")
+            return
+        self.log_panel.info(f"Starting task: {instruction}")
+        self.task_panel.set_starting()
+        self.status_bar.showMessage("Starting task...")
 
     def _on_task_pause(self) -> None:
-        self.log_panel.warning("Task paused by user")
-        self.task_panel.set_paused(True)
-        self.status_bar.showMessage("Task paused")
+        """Handle task pause request from the UI."""
+        self.log_panel.info("Pause requested")
+        self.task_panel.set_pausing()
+        self.status_bar.showMessage("Pausing...")
 
     def _on_task_stop(self) -> None:
-        self.log_panel.error("Emergency stop triggered")
-        self.task_panel.set_running(False)
-        self.task_panel.set_paused(False)
-        self.status_bar.showMessage("Task stopped")
+        """Handle emergency stop request from the UI."""
+        self.log_panel.warning("Emergency stop requested")
+        self.task_panel.set_stopping()
+        self.status_bar.showMessage("Stopping...")
 
     def _on_settings_changed(self, settings: dict) -> None:
         self.log_panel.info(f"Settings changed: {settings.get('provider', 'unknown')}")
         self._emit_settings_changed(settings)
 
     def _update_status(self) -> None:
-        # Periodic status update - would connect to actual engine
+        # Periodic status update - syncs with agent state
         pass
 
     def _emit_task_started(self, instruction: str) -> None:
@@ -106,6 +114,65 @@ class MainWindow(QMainWindow):
     def _emit_settings_changed(self, settings: dict) -> None:
         """Hook for connecting to automation engine."""
         pass
+
+    # --- State transition methods called from main.py (GUI thread) ---
+
+    def set_idle(self) -> None:
+        """Set UI to IDLE state."""
+        self.task_panel.set_idle()
+        self.status_bar.showMessage("AutoExcel ready")
+
+    def set_starting(self, instruction: str = "") -> None:
+        """Set UI to STARTING state."""
+        self.task_panel.set_starting()
+        self.status_bar.showMessage(f"Starting task: {instruction}" if instruction else "Starting task...")
+
+    def set_running(self, instruction: str = "") -> None:
+        """Set UI to RUNNING state."""
+        self.task_panel.set_running()
+        self.status_bar.showMessage(f"Task running: {instruction}" if instruction else "Task running...")
+
+    def set_pausing(self) -> None:
+        """Set UI to PAUSING state."""
+        self.task_panel.set_pausing()
+        self.status_bar.showMessage("Pausing...")
+
+    def set_paused(self) -> None:
+        """Set UI to PAUSED state."""
+        self.task_panel.set_paused()
+        self.status_bar.showMessage("Task paused")
+
+    def set_resuming(self) -> None:
+        """Set UI to RESUMING state."""
+        self.task_panel.set_resuming()
+        self.status_bar.showMessage("Resuming...")
+
+    def set_stopping(self) -> None:
+        """Set UI to STOPPING state."""
+        self.task_panel.set_stopping()
+        self.status_bar.showMessage("Stopping...")
+
+    def set_stopped(self) -> None:
+        """Set UI to STOPPED state."""
+        self.task_panel.set_stopped()
+        self.status_bar.showMessage("Task stopped")
+
+    def set_completed(self) -> None:
+        """Set UI to COMPLETED state."""
+        self.task_panel.set_completed()
+        self.status_bar.showMessage("Task completed")
+
+    def set_failed(self, error: str = "") -> None:
+        """Set UI to FAILED state."""
+        self.task_panel.set_failed()
+        msg = f"Task failed: {error}" if error else "Task failed"
+        self.status_bar.showMessage(msg)
+        self.log_panel.error(msg)
+
+    def set_progress_stage(self, stage: str, percent: float) -> None:
+        """Update progress bar with a meaningful stage and percentage."""
+        self.task_panel.set_progress_stage(stage, percent)
+        self.status_bar.showMessage(f"{stage} ({int(percent)}%)")
 
     def log_message(self, message: str, level: str = "INFO") -> None:
         """Add a message to the activity log."""
@@ -119,10 +186,19 @@ class MainWindow(QMainWindow):
             self.log_panel.info(message)
 
     def set_task_running(self, running: bool) -> None:
-        self.task_panel.set_running(running)
+        """Deprecated: use set_running() or set_idle() instead."""
+        if running:
+            self.set_running()
+        else:
+            self.set_idle()
 
     def set_task_paused(self, paused: bool) -> None:
-        self.task_panel.set_paused(paused)
+        """Deprecated: use set_paused() or set_running() instead."""
+        if paused:
+            self.set_paused()
+        else:
+            self.set_running()
 
     def set_progress(self, value: int) -> None:
+        """Deprecated: use set_progress_stage() instead."""
         self.task_panel.set_progress(value)

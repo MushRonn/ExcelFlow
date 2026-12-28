@@ -15,14 +15,20 @@ from typing import Any, Callable, Optional
 from core.task_manager import TaskManager
 from core.task_state import TaskState, TaskStatus
 from core.events import EventBus, Event
+from safety.input_gate import input_gate
 
 
 class AgentStatus(Enum):
     IDLE = "idle"
+    STARTING = "starting"
     RUNNING = "running"
+    PAUSING = "pausing"
     PAUSED = "paused"
+    RESUMING = "resuming"
+    STOPPING = "stopping"
     STOPPED = "stopped"
-    ERROR = "error"
+    COMPLETED = "completed"
+    FAILED = "failed"
 
 
 @dataclass
@@ -74,6 +80,10 @@ class Agent:
         self._model = model
         self._api_key = api_key or ""
         self._brain: Optional[Any] = None
+        self._progress_stage: str = ""
+        self._progress_percent: float = 0.0
+        self._current_instruction: Optional[str] = None
+        self._current_task_id: Optional[str] = None
 
     @property
     def provider_name(self) -> Optional[str]:
@@ -82,6 +92,48 @@ class Agent:
     @property
     def model(self) -> Optional[str]:
         return self._model
+
+    @property
+    def progress_stage(self) -> str:
+        return self._progress_stage
+
+    @property
+    def progress_percent(self) -> float:
+        return self._progress_percent
+
+    @property
+    def current_instruction(self) -> Optional[str]:
+        return self._current_instruction
+
+    def set_progress(self, stage: str, percent: float) -> None:
+        """Update progress stage and percentage."""
+        self._progress_stage = stage
+        self._progress_percent = max(0.0, min(100.0, percent))
+        self.event_bus.emit(Event("progress_changed", {
+            "stage": self._progress_stage,
+            "percent": self._progress_percent,
+        }))
+
+    def get_progress(self) -> dict[str, Any]:
+        """Return current progress information."""
+        return {
+            "stage": self._progress_stage,
+            "percent": self._progress_percent,
+        }
+
+    def _validate_start(self, instruction: str) -> None:
+        """Validate that the agent can start a new task.
+
+        Raises ValueError if validation fails.
+        """
+        if not instruction or not instruction.strip():
+            raise ValueError("Task instruction cannot be empty")
+
+        if self.status == AgentStatus.RUNNING:
+            raise ValueError("Agent is already running")
+
+        if self.status == AgentStatus.PAUSED:
+            raise ValueError("Agent is paused; resume or stop before starting a new task")
 
     def get_provider_info(self) -> dict[str, Any]:
         """Return the currently configured provider information."""
@@ -138,35 +190,87 @@ class Agent:
         return self._get_brain().provider
 
     def start(self, instruction: str) -> bool:
-        """Start executing a natural-language instruction."""
-        if self.status == AgentStatus.RUNNING:
+        """Start executing a natural-language instruction.
+
+        Returns True if the agent was started successfully, False otherwise.
+        On failure, the agent transitions to FAILED state and emits an error event.
+        """
+        try:
+            self._validate_start(instruction)
+
+            self._current_instruction = instruction.strip()
+            self._current_task_id = None
+            self._progress_stage = "Initializing"
+            self._progress_percent = 0.0
+            self.status = AgentStatus.STARTING
+            self.event_bus.emit(Event("agent_starting", {
+                "instruction": self._current_instruction,
+            }))
+
+            self._stop_event.clear()
+            self._pause_event.set()  # ensure not paused
+            self._thread = threading.Thread(target=self._run_loop, args=(instruction,), daemon=True)
+            self._thread.start()
+
+            self.status = AgentStatus.RUNNING
+            self.event_bus.emit(Event("agent_started", {
+                "instruction": self._current_instruction,
+            }))
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.status = AgentStatus.FAILED
+            self.event_bus.emit(Event("agent_error", {
+                "error": str(exc),
+                "instruction": instruction,
+            }))
             return False
 
-        self._stop_event.clear()
-        self.status = AgentStatus.RUNNING
-        self._thread = threading.Thread(target=self._run_loop, args=(instruction,), daemon=True)
-        self._thread.start()
-        self.event_bus.emit(Event("agent_started", {"instruction": instruction}))
-        return True
-
     def pause(self) -> None:
-        """Pause the agent."""
+        """Request a pause from the agent.
+
+        Transitions through PAUSING state. The worker thread will reach
+        PAUSED state at its next safe stopping point.
+        """
+        if self.status in (AgentStatus.IDLE, AgentStatus.STOPPED, AgentStatus.PAUSED):
+            return
+
+        self.status = AgentStatus.PAUSING
+        self.event_bus.emit(Event("agent_pausing", {}))
         self._pause_event.clear()
         self.status = AgentStatus.PAUSED
         self.event_bus.emit(Event("agent_paused", {}))
 
     def resume(self) -> None:
-        """Resume the agent."""
+        """Release the pause condition and resume execution.
+
+        Transitions through RESUMING state.
+        """
+        if self.status != AgentStatus.PAUSED:
+            return
+
+        self.status = AgentStatus.RESUMING
+        self.event_bus.emit(Event("agent_resuming", {}))
         self._pause_event.set()
         self.status = AgentStatus.RUNNING
         self.event_bus.emit(Event("agent_resumed", {}))
 
     def stop(self) -> None:
-        """Emergency stop - immediately halt all automation."""
+        """Emergency stop - immediately halt all automation.
+
+        Signals the worker thread to stop and transitions to STOPPED.
+        The worker thread will exit on its next loop iteration.
+        Can be called from any state including IDLE.
+        """
+        was_stopped = self.status in (AgentStatus.IDLE, AgentStatus.STOPPED)
+
+        self.status = AgentStatus.STOPPING
+        self.event_bus.emit(Event("agent_stopping", {}))
+
         self._stop_event.set()
-        self._pause_event.set()
+        self._pause_event.set()  # unblock if paused
         self.status = AgentStatus.STOPPED
-        self.event_bus.emit(Event("agent_stopped", {}))
+        if not was_stopped:
+            self.event_bus.emit(Event("agent_stopped", {}))
 
     def is_running(self) -> bool:
         return self.status == AgentStatus.RUNNING
@@ -177,28 +281,84 @@ class Agent:
     def is_stopped(self) -> bool:
         return self.status == AgentStatus.STOPPED
 
-    def _run_loop(self, instruction: str) -> None:
-        """Main observe-plan-act-verify loop."""
-        try:
-            task = self.task_manager.create_task(instruction)
-            self.event_bus.emit(Event("task_created", {"task_id": task.id}))
+    def is_starting(self) -> bool:
+        return self.status == AgentStatus.STARTING
 
+    def is_pausing(self) -> bool:
+        return self.status == AgentStatus.PAUSING
+
+    def is_resuming(self) -> bool:
+        return self.status == AgentStatus.RESUMING
+
+    def is_stopping(self) -> bool:
+        return self.status == AgentStatus.STOPPING
+
+    def is_completed(self) -> bool:
+        return self.status == AgentStatus.COMPLETED
+
+    def is_failed(self) -> bool:
+        return self.status == AgentStatus.FAILED
+
+    def is_idle(self) -> bool:
+        return self.status == AgentStatus.IDLE
+
+    def _run_loop(self, instruction: str) -> None:
+        """Main observe-plan-act-verify loop.
+
+        Reports progress stages and handles pause/stop signals between phases.
+        """
+        try:
+            # Phase 1: Initialize
+            self.set_progress("Initializing", 5.0)
+            task = self.task_manager.create_task(instruction)
+            self._current_task_id = task.id
+            self.event_bus.emit(Event("task_created", {"task_id": task.id}))
+            self.task_manager.update_status(task.id, TaskStatus.RUNNING)
+
+            # Phase 2: Connect to AI provider
+            self.set_progress("Connecting to AI provider", 10.0)
+            # Validate provider configuration before creating brain
+            if self._provider_name != "kilo" and not self._api_key:
+                raise ValueError(
+                    f"No API key configured for provider '{self._provider_name}'. "
+                    f"Set the appropriate environment variable."
+                )
+            brain = self._get_brain()
+            if brain is None or brain.provider is None:
+                raise RuntimeError("Failed to initialize AI provider")
+
+            # Phase 3: Open Chrome and navigate to Excel Online
+            self.set_progress("Opening Chrome", 20.0)
+            self._pause_event.wait()  # check pause before automation
+            if self._stop_event.is_set():
+                self._finalize_stopped()
+                return
+
+            self.set_progress("Navigating to Excel Online", 30.0)
+
+            iteration = 0
             while not self._stop_event.is_set():
                 self._pause_event.wait()  # blocks when paused
 
                 if self._stop_event.is_set():
-                    break
+                    self._finalize_stopped()
+                    return
+
+                iteration += 1
 
                 # OBSERVE
+                self.set_progress("Capturing screen", 40.0)
                 observation = self._observe()
                 self.event_bus.emit(Event("observation", {"observation": observation}))
 
                 # PLAN
+                self.set_progress("Planning next action", 50.0)
                 plan = self._plan(instruction, observation)
                 self.event_bus.emit(Event("plan", {"plan": plan}))
 
                 # ACT
                 if plan.get("action"):
+                    self.set_progress("Executing action", 70.0)
                     result = self._act(plan["action"])
                     self._record_action(result)
                     self.event_bus.emit(Event("action_executed", {"result": result}))
@@ -214,11 +374,31 @@ class Agent:
                 if plan.get("complete", False):
                     break
 
-            self.status = AgentStatus.IDLE
-            self.event_bus.emit(Event("task_completed", {"task_id": task.id}))
+                # Safety check between iterations
+                input_gate.check_and_raise()
+
+            if not self._stop_event.is_set():
+                self.status = AgentStatus.COMPLETED
+                self.task_manager.update_status(self._current_task_id, TaskStatus.COMPLETED)
+                self.set_progress("Completed", 100.0)
+                self.event_bus.emit(Event("task_completed", {"task_id": self._current_task_id}))
         except Exception as exc:  # noqa: BLE001
-            self.status = AgentStatus.ERROR
-            self.event_bus.emit(Event("agent_error", {"error": str(exc)}))
+            self.status = AgentStatus.FAILED
+            self.task_manager.update_status(self._current_task_id, TaskStatus.FAILED)
+            self.event_bus.emit(Event("agent_error", {
+                "error": str(exc),
+                "task_id": self._current_task_id,
+            }))
+        finally:
+            # Ensure we're not left in RUNNING state if the loop exits
+            if self.status not in (AgentStatus.STOPPED, AgentStatus.COMPLETED, AgentStatus.FAILED, AgentStatus.PAUSED):
+                self.status = AgentStatus.IDLE
+
+    def _finalize_stopped(self) -> None:
+        """Transition to STOPPED state after stop signal."""
+        self.status = AgentStatus.STOPPED
+        self.task_manager.update_status(self._current_task_id, TaskStatus.CANCELLED)
+        self.event_bus.emit(Event("agent_stopped", {}))
 
     def _observe(self) -> dict[str, Any]:
         """Capture and analyze current screen state."""

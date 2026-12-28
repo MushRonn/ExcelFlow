@@ -203,12 +203,16 @@ class KiloOAuthClient:
         self._load_stored_credentials()
 
     def _load_stored_credentials(self) -> None:
-        """Load stored credentials from Windows Credential Manager."""
+        """Load stored credentials from Windows Credential Manager.
+
+        Does not overwrite constructor-provided values.
+        """
         try:
             data = credential_store.read_credentials()
             if data:
                 self._token_data = KiloTokenData.from_dict(data)
-                if data.get("client_id"):
+                # Only use stored client_id if none was provided at construction
+                if data.get("client_id") and self.client_id is None:
                     self.client_id = data["client_id"]
         except CredentialStoreError:
             # Credential store unavailable; start fresh

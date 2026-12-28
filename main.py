@@ -112,13 +112,29 @@ def create_agent(
 
 
 class KiloOAuthSignals(QObject):
-    """Signals for cross-thread communication during Kilo OAuth flow.
-
-    All GUI updates happen on the GUI thread via queued signal delivery.
-    """
+    """Signals for cross-thread communication during Kilo OAuth flow."""
 
     oauth_completed = Signal(dict)
     oauth_error = Signal(str)
+
+
+class TaskControlSignals(QObject):
+    """Signals for cross-thread communication between the agent worker
+    and the GUI. All UI updates are delivered via queued connections
+    so they always execute on the GUI thread."""
+
+    agent_idle = Signal()
+    agent_starting = Signal(str)  # instruction
+    agent_running = Signal(str)   # instruction
+    agent_pausing = Signal()
+    agent_paused = Signal()
+    agent_resuming = Signal()
+    agent_resumed = Signal()
+    agent_stopping = Signal()
+    agent_stopped = Signal()
+    agent_completed = Signal(str)  # task_id
+    agent_failed = Signal(str)     # error message
+    progress_changed = Signal(str, float)  # stage, percent
 
 
 def _run_kilo_oauth_flow(provider, signals: KiloOAuthSignals) -> None:
@@ -153,8 +169,9 @@ def main() -> None:
     # Create the agent with default provider
     agent = create_agent()
 
-    # Kilo OAuth signal/slot bridge for thread-safe GUI updates
+    # Signal bridges for thread-safe GUI updates
     kilo_oauth_signals = KiloOAuthSignals()
+    task_signals = TaskControlSignals()
     _oauth_in_progress = False
 
     def _on_kilo_oauth_completed(result: dict):
@@ -189,15 +206,107 @@ def main() -> None:
     kilo_oauth_signals.oauth_completed.connect(_on_kilo_oauth_completed)
     kilo_oauth_signals.oauth_error.connect(_on_kilo_oauth_error)
 
+    # Connect agent events to task signals (marshaled to GUI thread via queued connection)
+    def _on_agent_starting(event):
+        task_signals.agent_starting.emit(event.data.get("instruction", ""))
+
+    def _on_agent_started(event):
+        task_signals.agent_running.emit(event.data.get("instruction", ""))
+
+    def _on_agent_pausing(event):
+        task_signals.agent_pausing.emit()
+
+    def _on_agent_paused(event):
+        task_signals.agent_paused.emit()
+
+    def _on_agent_resuming(event):
+        task_signals.agent_resuming.emit()
+
+    def _on_agent_resumed(event):
+        task_signals.agent_resumed.emit()
+
+    def _on_agent_stopping(event):
+        task_signals.agent_stopping.emit()
+
+    def _on_agent_stopped(event):
+        task_signals.agent_stopped.emit()
+
+    def _on_task_completed(event):
+        task_signals.agent_completed.emit(str(event.data.get("task_id", "")))
+
+    def _on_agent_error(event):
+        error = event.data.get("error", "Unknown error")
+        task_signals.agent_failed.emit(error)
+
+    def _on_progress_changed(event):
+        stage = event.data.get("stage", "")
+        percent = float(event.data.get("percent", 0.0))
+        task_signals.progress_changed.emit(stage, percent)
+
+    def _on_action_executed(event):
+        result = event.data.get("result")
+        if result:
+            if result.success:
+                window.log_message(f"Action: {result.action} - OK", "INFO")
+            else:
+                window.log_message(f"Action: {result.action} - {result.error}", "WARNING")
+
+    # Connect agent event bus to signal bridges
+    agent.event_bus.subscribe("agent_starting", _on_agent_starting)
+    agent.event_bus.subscribe("agent_started", _on_agent_started)
+    agent.event_bus.subscribe("agent_pausing", _on_agent_pausing)
+    agent.event_bus.subscribe("agent_paused", _on_agent_paused)
+    agent.event_bus.subscribe("agent_resuming", _on_agent_resuming)
+    agent.event_bus.subscribe("agent_resumed", _on_agent_resumed)
+    agent.event_bus.subscribe("agent_stopping", _on_agent_stopping)
+    agent.event_bus.subscribe("agent_stopped", _on_agent_stopped)
+    agent.event_bus.subscribe("task_completed", _on_task_completed)
+    agent.event_bus.subscribe("agent_error", _on_agent_error)
+    agent.event_bus.subscribe("progress_changed", _on_progress_changed)
+    agent.event_bus.subscribe("action_executed", _on_action_executed)
+
+    # Connect task signals to window methods (GUI thread)
+    task_signals.agent_idle.connect(window.set_idle)
+    task_signals.agent_starting.connect(window.set_starting)
+    task_signals.agent_running.connect(window.set_running)
+    task_signals.agent_pausing.connect(window.set_pausing)
+    task_signals.agent_paused.connect(window.set_paused)
+    task_signals.agent_resuming.connect(window.set_resuming)
+    task_signals.agent_stopping.connect(window.set_stopping)
+    task_signals.agent_stopped.connect(window.set_stopped)
+    task_signals.agent_completed.connect(lambda _: window.set_completed())
+    task_signals.agent_failed.connect(window.set_failed)
+    task_signals.progress_changed.connect(window.set_progress_stage)
+
     # Connect UI signals to agent
     def on_task_start(instruction: str):
+        """Handle Start Task from the UI."""
         window.log_message(f"Starting task: {instruction}")
-        agent.start(instruction)
+        # Validate before starting
+        if not instruction or not instruction.strip():
+            window.log_message("Cannot start task with empty instruction", "ERROR")
+            window.set_failed("Task instruction cannot be empty")
+            return
+
+        success = agent.start(instruction)
+        if not success:
+            # agent.start() already emitted an error event; UI will be updated via signal
+            window.log_message(f"Failed to start task: {instruction}", "ERROR")
+        # UI state is now driven by agent events via task_signals
 
     def on_task_pause():
+        """Handle Pause from the UI."""
+        window.log_message("Pause requested")
         agent.pause()
 
+    def on_task_resume():
+        """Handle Resume from the UI."""
+        window.log_message("Resume requested")
+        agent.resume()
+
     def on_task_stop():
+        """Handle Emergency Stop from the UI."""
+        window.log_message("Emergency stop triggered")
         agent.stop()
 
     def on_settings_changed(settings: dict):
@@ -209,10 +318,8 @@ def main() -> None:
                 window.log_message("Kilo OAuth flow already in progress", "WARNING")
                 return
 
-            # Reconfigure agent to use Kilo provider with a valid Kilo model
             agent.reconfigure(provider_name="kilo", model=DEFAULT_MODEL_KILO)
 
-            # Get the Kilo provider from the agent
             provider = agent.get_provider()
 
             if not hasattr(provider, "oauth_client"):
@@ -221,7 +328,6 @@ def main() -> None:
 
             _oauth_in_progress = True
 
-            # Run OAuth flow in a background thread to avoid freezing the GUI
             thread = threading.Thread(
                 target=_run_kilo_oauth_flow,
                 args=(provider, kilo_oauth_signals),
@@ -243,64 +349,18 @@ def main() -> None:
             })
             return
 
-        # Regular settings change: provider, model, api_key
         provider = settings.get("provider", DEFAULT_PROVIDER)
         model = settings.get("model")
         api_key = settings.get("api_key", "")
 
-        # Reconfigure the running agent without losing the current task
         agent.reconfigure(provider_name=provider, model=model, api_key=api_key)
         window.log_message(f"Settings updated: provider={provider}", "INFO")
 
+    # Connect UI signals - note: task_panel emits pause_requested and resume_requested
     window.task_panel.start_requested.connect(on_task_start)
     window.task_panel.pause_requested.connect(on_task_pause)
     window.task_panel.stop_requested.connect(on_task_stop)
     window.settings_panel.settings_changed.connect(on_settings_changed)
-
-    # Connect agent events to UI
-    def on_agent_started(event):
-        window.log_message("Agent started", "INFO")
-        window.set_task_running(True)
-
-    def on_agent_paused(event):
-        window.log_message("Agent paused", "WARNING")
-        window.set_task_paused(True)
-
-    def on_agent_resumed(event):
-        window.log_message("Agent resumed", "INFO")
-        window.set_task_paused(False)
-
-    def on_agent_stopped(event):
-        window.log_message("Agent stopped", "ERROR")
-        window.set_task_running(False)
-        window.set_task_paused(False)
-
-    def on_task_completed(event):
-        window.log_message("Task completed successfully", "SUCCESS")
-        window.set_task_running(False)
-        window.set_progress(100)
-
-    def on_agent_error(event):
-        error = event.data.get("error", "Unknown error")
-        window.log_message(f"Agent error: {error}", "ERROR")
-        window.set_task_running(False)
-
-    def on_action_executed(event):
-        result = event.data.get("result")
-        if result:
-            if result.success:
-                window.log_message(f"Action: {result.action} - OK", "INFO")
-            else:
-                window.log_message(f"Action: {result.action} - {result.error}", "WARNING")
-        window.set_progress(min(window.task_panel.progress.value() + 10, 100))
-
-    agent.event_bus.subscribe("agent_started", on_agent_started)
-    agent.event_bus.subscribe("agent_paused", on_agent_paused)
-    agent.event_bus.subscribe("agent_resumed", on_agent_resumed)
-    agent.event_bus.subscribe("agent_stopped", on_agent_stopped)
-    agent.event_bus.subscribe("task_completed", on_task_completed)
-    agent.event_bus.subscribe("agent_error", on_agent_error)
-    agent.event_bus.subscribe("action_executed", on_action_executed)
 
     # Set API keys in environment if provided via settings
     # (They should already be set via .env or environment variables)
