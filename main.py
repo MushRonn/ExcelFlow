@@ -23,6 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # failed: Access is denied." By creating QApplication first, Qt
 # initializes DPI awareness and preserves the default Per-Monitor V2
 # context without forcing a different awareness level.
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtWidgets import QApplication
 
 _app = QApplication(sys.argv)
@@ -110,7 +111,17 @@ def create_agent(
     return agent
 
 
-def _run_kilo_oauth_flow(provider, callback) -> None:
+class KiloOAuthSignals(QObject):
+    """Signals for cross-thread communication during Kilo OAuth flow.
+
+    All GUI updates happen on the GUI thread via queued signal delivery.
+    """
+
+    oauth_completed = Signal(dict)
+    oauth_error = Signal(str)
+
+
+def _run_kilo_oauth_flow(provider, signals: KiloOAuthSignals) -> None:
     """Run the Kilo OAuth 2.1 flow in a background thread.
 
     Steps:
@@ -118,7 +129,7 @@ def _run_kilo_oauth_flow(provider, callback) -> None:
     2. Open the URL in the user's default browser.
     3. Wait for the OAuth callback on the loopback listener.
     4. Exchange the authorization code for tokens.
-    5. Invoke the callback with the result.
+    5. Emit a signal with the result (delivered to GUI thread via queued connection).
     """
     try:
         auth_url, state = provider.start_oauth_flow()
@@ -126,9 +137,9 @@ def _run_kilo_oauth_flow(provider, callback) -> None:
 
         code = provider.oauth_client.wait_for_callback(state)
         token_data = provider.complete_oauth_flow(code)
-        callback({"success": True, "token_data": token_data})
+        signals.oauth_completed.emit({"success": True, "token_data": token_data})
     except Exception as exc:  # noqa: BLE001
-        callback({"success": False, "error": str(exc)})
+        signals.oauth_error.emit(str(exc))
 
 
 def main() -> None:
@@ -142,6 +153,42 @@ def main() -> None:
     # Create the agent with default provider
     agent = create_agent()
 
+    # Kilo OAuth signal/slot bridge for thread-safe GUI updates
+    kilo_oauth_signals = KiloOAuthSignals()
+    _oauth_in_progress = False
+
+    def _on_kilo_oauth_completed(result: dict):
+        """Handle successful OAuth completion on the GUI thread."""
+        nonlocal _oauth_in_progress
+        _oauth_in_progress = False
+        if result.get("success"):
+            window.log_message("Kilo OAuth connection established", "SUCCESS")
+            window.settings_panel.set_settings({
+                "provider": "kilo",
+                "model": DEFAULT_MODEL_KILO,
+                "kilo_connected": True,
+            })
+        else:
+            error = result.get("error", "Unknown error")
+            window.log_message(f"Kilo OAuth connection failed: {error}", "ERROR")
+            window.settings_panel.set_settings({
+                "provider": "kilo",
+                "kilo_connected": False,
+            })
+
+    def _on_kilo_oauth_error(error: str):
+        """Handle OAuth error on the GUI thread."""
+        nonlocal _oauth_in_progress
+        _oauth_in_progress = False
+        window.log_message(f"Kilo OAuth connection failed: {error}", "ERROR")
+        window.settings_panel.set_settings({
+            "provider": "kilo",
+            "kilo_connected": False,
+        })
+
+    kilo_oauth_signals.oauth_completed.connect(_on_kilo_oauth_completed)
+    kilo_oauth_signals.oauth_error.connect(_on_kilo_oauth_error)
+
     # Connect UI signals to agent
     def on_task_start(instruction: str):
         window.log_message(f"Starting task: {instruction}")
@@ -153,28 +200,17 @@ def main() -> None:
     def on_task_stop():
         agent.stop()
 
-    def on_kilo_oauth_result(result: dict):
-        """Handle the result of a Kilo OAuth flow."""
-        if result.get("success"):
-            window.log_message("Kilo OAuth connection established", "SUCCESS")
-            window.settings_panel.set_settings({
-                "provider": "kilo",
-                "kilo_connected": True,
-            })
-        else:
-            error = result.get("error", "Unknown error")
-            window.log_message(f"Kilo OAuth connection failed: {error}", "ERROR")
-            window.settings_panel.set_settings({
-                "provider": "kilo",
-                "kilo_connected": False,
-            })
-
     def on_settings_changed(settings: dict):
+        nonlocal _oauth_in_progress
         action = settings.get("action")
 
         if action == "kilo_connect":
-            # Reconfigure agent to use Kilo provider
-            agent.reconfigure(provider_name="kilo")
+            if _oauth_in_progress:
+                window.log_message("Kilo OAuth flow already in progress", "WARNING")
+                return
+
+            # Reconfigure agent to use Kilo provider with a valid Kilo model
+            agent.reconfigure(provider_name="kilo", model=DEFAULT_MODEL_KILO)
 
             # Get the Kilo provider from the agent
             provider = agent.get_provider()
@@ -183,10 +219,12 @@ def main() -> None:
                 window.log_message("Kilo provider not available", "ERROR")
                 return
 
+            _oauth_in_progress = True
+
             # Run OAuth flow in a background thread to avoid freezing the GUI
             thread = threading.Thread(
                 target=_run_kilo_oauth_flow,
-                args=(provider, on_kilo_oauth_result),
+                args=(provider, kilo_oauth_signals),
                 daemon=True,
             )
             thread.start()
@@ -196,10 +234,11 @@ def main() -> None:
             provider = agent.get_provider()
             if hasattr(provider, "disconnect"):
                 provider.disconnect()
-            agent.reconfigure(provider_name=DEFAULT_PROVIDER)
+            agent.reconfigure(provider_name=DEFAULT_PROVIDER, model=DEFAULT_MODEL_CLAUDE)
             window.log_message("Kilo disconnected", "INFO")
             window.settings_panel.set_settings({
                 "provider": DEFAULT_PROVIDER,
+                "model": DEFAULT_MODEL_CLAUDE,
                 "kilo_connected": False,
             })
             return

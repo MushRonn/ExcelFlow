@@ -72,6 +72,7 @@ class KiloTokenData:
         scope: str,
         refresh_token_expires_in: Optional[int] = None,
         client_id: Optional[str] = None,
+        obtained_at: Optional[float] = None,
     ) -> None:
         self.access_token = access_token
         self.refresh_token = refresh_token
@@ -79,7 +80,7 @@ class KiloTokenData:
         self.scope = scope
         self.refresh_token_expires_in = refresh_token_expires_in
         self.client_id = client_id
-        self.obtained_at = time.time()
+        self.obtained_at = obtained_at if obtained_at is not None else time.time()
         self._lock = threading.Lock()
 
     def is_expired(self, margin_seconds: float = 30.0) -> bool:
@@ -113,6 +114,7 @@ class KiloTokenData:
             scope=data.get("scope", DEFAULT_SCOPES),
             refresh_token_expires_in=data.get("refresh_token_expires_in"),
             client_id=data.get("client_id"),
+            obtained_at=data.get("obtained_at"),
         )
 
 
@@ -195,6 +197,7 @@ class KiloOAuthClient:
         self._callback_event: Optional[threading.Event] = None
         self._pending_verifier: Optional[str] = None
         self._pending_state: Optional[str] = None
+        self._serving = False
 
         # Try to load existing credentials from secure storage
         self._load_stored_credentials()
@@ -221,6 +224,7 @@ class KiloOAuthClient:
                 expires_in=token_data.expires_in,
                 scope=token_data.scope,
                 client_id=token_data.client_id,
+                obtained_at=token_data.obtained_at,
             )
         except CredentialStoreError as exc:
             raise KiloOAuthError(f"Failed to store credentials: {exc}") from exc
@@ -316,22 +320,59 @@ class KiloOAuthClient:
         sock.close()
         return port
 
+    def _create_bound_server(self, port: int) -> HTTPServer:
+        """Create an HTTPServer bound to the given port without starting it.
+
+        Sets allow_reuse_address so the port can be rebound quickly after
+        a previous server on the same port has been shut down.
+        """
+        HTTPServer.allow_reuse_address = True
+        return HTTPServer(("127.0.0.1", port), _CallbackHandler)
+
+    def _shutdown_server(self) -> None:
+        """Shut down and close the callback server if one exists.
+
+        Calls shutdown() only if serve_forever() was running, to avoid
+        blocking on a server that was created but never started serving.
+        """
+        if self._server is not None:
+            if self._serving:
+                try:
+                    self._server.shutdown()
+                except Exception:
+                    pass
+            try:
+                self._server.server_close()
+            except Exception:
+                pass
+            self._server = None
+        self._serving = False
+        _CallbackHandler.received_event = None
+        self._callback_event = None
+
     def start_authorization_flow(self) -> tuple[str, str]:
         """Start the OAuth 2.1 authorization code flow with PKCE.
 
         Returns (authorization_url, state) so the caller can open the URL
         in the user's browser and verify the returned state.
 
-        The redirect URI is bound to a free ephemeral port *before* the
-        authorization URL is generated, so the URI used in the auth request
-        matches the URI the loopback listener will accept.
+        The callback listener is bound to a free ephemeral port *before*
+        the authorization URL is generated, so the redirect URI used in
+        the auth request matches the URI the loopback listener will accept.
+        The server socket remains bound throughout the authorization
+        process, preventing another process from claiming the port.
         """
+        # Shut down any existing listener from a previous attempt
+        self._shutdown_server()
+
         if not self.client_id:
             self.register_client()
 
-        # Bind the redirect URI to a free ephemeral port before generating
-        # the authorization URL, so the two match exactly.
+        # Find a free ephemeral port and bind the listener immediately,
+        # before generating the authorization URL.  This closes the race
+        # window where another process could claim the port.
         port = self._find_free_port()
+        self._server = self._create_bound_server(port)
         self.redirect_uri = f"http://127.0.0.1:{port}/callback"
 
         code_verifier = generate_code_verifier()
@@ -361,14 +402,13 @@ class KiloOAuthClient:
 
         Returns the authorization code.
         """
+        if self._server is None:
+            raise KiloOAuthError("No callback server bound. Call start_authorization_flow() first.")
+
         self._callback_event = threading.Event()
         _CallbackHandler.received_event = self._callback_event
+        self._serving = True
 
-        # The redirect URI was already bound to a free port in
-        # start_authorization_flow(); use that same port here.
-        port = int(self.redirect_uri.split(":")[1].split("/")[0])
-
-        self._server = HTTPServer(("127.0.0.1", port), _CallbackHandler)
         server_thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         server_thread.start()
 
@@ -376,10 +416,7 @@ class KiloOAuthClient:
             if not self._callback_event.wait(timeout=timeout_seconds):
                 raise KiloOAuthError("Authorization callback timed out")
         finally:
-            self._server.shutdown()
-            self._server.server_close()
-            self._server = None
-            _CallbackHandler.received_event = None
+            self._shutdown_server()
 
         # Verify issuer
         if _CallbackHandler.iss and _CallbackHandler.iss != KILO_ISSUER:
