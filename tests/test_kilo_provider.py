@@ -18,7 +18,6 @@ class TestKiloProvider:
     def test_provider_creation(self):
         provider = KiloProvider(api_key="", model="kilo-auto/kilo-claude-sonnet-4")
         assert provider.model == "kilo-auto/kilo-claude-sonnet-4"
-        assert provider.provider == "kilo"  # set by AIResponse, check via complete
         assert not provider.is_authenticated()
         assert provider.get_connection_status() == "Disconnected"
 

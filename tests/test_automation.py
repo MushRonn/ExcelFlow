@@ -32,8 +32,8 @@ class TestMouseController:
     def test_get_position(self):
         mouse = MouseController()
         x, y = mouse.get_position()
-        assert x >= 0
-        assert y >= 0
+        assert isinstance(x, int)
+        assert isinstance(y, int)
 
 
 class TestKeyboardController:

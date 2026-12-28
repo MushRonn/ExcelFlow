@@ -7,15 +7,14 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
-    QSplitter, QTabWidget, QStatusBar, QLabel,
+    QMainWindow, QWidget, QVBoxLayout,
+    QSplitter, QTabWidget, QStatusBar,
 )
 
 from interface.task_panel import TaskPanel
 from interface.settings_panel import SettingsPanel
 from interface.log_panel import LogPanel
 from interface.widgets import ConnectionWidget
-from interface.styles import apply_styles
 
 
 class MainWindow(QMainWindow):

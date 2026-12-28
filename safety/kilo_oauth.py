@@ -16,7 +16,6 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
-import os
 import secrets
 import threading
 import time
@@ -60,7 +59,6 @@ GRANT_FAMILY_HARD_MAXIMUM_SECONDS = 7776000  # 90 days
 
 class KiloOAuthError(Exception):
     """Raised when Kilo OAuth operations fail."""
-    pass
 
 
 class KiloTokenData:
@@ -131,7 +129,7 @@ def generate_code_challenge(code_verifier: str) -> str:
 
 def generate_state() -> str:
     """Generate a cryptographically secure state value."""
-    return base64.urlsafe_b64encode(secrets.token_bytes(24)).rstrip(b"=").decode("ascii")
+    return base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode("ascii")
 
 
 class _CallbackHandler(BaseHTTPRequestHandler):
@@ -195,6 +193,8 @@ class KiloOAuthClient:
         self._refresh_lock = threading.Lock()
         self._server: Optional[HTTPServer] = None
         self._callback_event: Optional[threading.Event] = None
+        self._pending_verifier: Optional[str] = None
+        self._pending_state: Optional[str] = None
 
         # Try to load existing credentials from secure storage
         self._load_stored_credentials()
@@ -222,7 +222,7 @@ class KiloOAuthClient:
                 scope=token_data.scope,
             )
         except CredentialStoreError as exc:
-            raise KiloOAuthError(f"Failed to store credentials: {exc}")
+            raise KiloOAuthError(f"Failed to store credentials: {exc}") from exc
 
     def _clear_stored_credentials(self) -> None:
         """Clear stored credentials from Windows Credential Manager."""
@@ -285,8 +285,8 @@ class KiloOAuthClient:
                 timeout=30,
                 headers={"Content-Type": "application/json"},
             )
-        except requests.RequestException as exc:
-            raise KiloOAuthError(f"Client registration request failed: {exc}")
+        except Exception as exc:
+            raise KiloOAuthError(f"Client registration request failed: {exc}") from exc
 
         if response.status_code not in (200, 201):
             raise KiloOAuthError(
@@ -295,8 +295,8 @@ class KiloOAuthClient:
 
         try:
             result = response.json()
-        except json.JSONDecodeError:
-            raise KiloOAuthError("Client registration returned invalid JSON")
+        except json.JSONDecodeError as exc:
+            raise KiloOAuthError("Client registration returned invalid JSON") from exc
 
         client_id = result.get("client_id")
         if not client_id:
@@ -415,7 +415,7 @@ class KiloOAuthClient:
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
         except requests.RequestException as exc:
-            raise KiloOAuthError(f"Token exchange request failed: {exc}")
+            raise KiloOAuthError(f"Token exchange request failed: {exc}") from exc
 
         if response.status_code != 200:
             raise KiloOAuthError(
@@ -424,8 +424,8 @@ class KiloOAuthClient:
 
         try:
             result = response.json()
-        except json.JSONDecodeError:
-            raise KiloOAuthError("Token exchange returned invalid JSON")
+        except json.JSONDecodeError as exc:
+            raise KiloOAuthError("Token exchange returned invalid JSON") from exc
 
         # Find the inference token from issued_tokens
         access_token = result.get("access_token")
@@ -487,7 +487,7 @@ class KiloOAuthClient:
                 headers={"Content-Type": "application/x-www-form-urlencoded"},
             )
         except requests.RequestException as exc:
-            raise KiloOAuthError(f"Token refresh request failed: {exc}")
+            raise KiloOAuthError(f"Token refresh request failed: {exc}") from exc
 
         # 429 cooldown - wait and retry once with the same token
         if response.status_code == 429:
@@ -509,7 +509,7 @@ class KiloOAuthClient:
                     headers={"Content-Type": "application/x-www-form-urlencoded"},
                 )
             except requests.RequestException as exc:
-                raise KiloOAuthError(f"Token refresh retry failed: {exc}")
+                raise KiloOAuthError(f"Token refresh retry failed: {exc}") from exc
 
         if response.status_code == 400:
             # invalid_grant - revoked or expired refresh token
@@ -526,8 +526,8 @@ class KiloOAuthClient:
 
         try:
             result = response.json()
-        except json.JSONDecodeError:
-            raise KiloOAuthError("Token refresh returned invalid JSON")
+        except json.JSONDecodeError as exc:
+            raise KiloOAuthError("Token refresh returned invalid JSON") from exc
 
         # Refresh tokens rotate - old value is retired
         new_refresh_token = result.get("refresh_token")

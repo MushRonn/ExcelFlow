@@ -160,7 +160,8 @@ class TestKiloOAuthClient:
             assert "https://uts.kiloapps.io/authorize" in auth_url
             assert "client_id=client-abc" in auth_url
             assert "code_challenge_method=S256" in auth_url
-            assert "scope=kilo-gateway:inference" in auth_url
+            # Scope is URL-encoded (: becomes %3A)
+            assert "scope=kilo-gateway%3Ainference" in auth_url or "scope=kilo-gateway:inference" in auth_url
             assert state == client._pending_state
             assert hasattr(client, "_pending_verifier")
 

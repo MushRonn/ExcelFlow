@@ -5,7 +5,7 @@ AI provider, model, API configuration, and automation preferences.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QComboBox, QLineEdit, QGroupBox, QFormLayout,

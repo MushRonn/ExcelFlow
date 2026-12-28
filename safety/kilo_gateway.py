@@ -273,7 +273,7 @@ class KiloGatewayClient:
                 raise KiloGatewayError(
                     f"{operation} failed: network error: {exc}",
                     should_retry=False,
-                )
+                ) from exc
 
         if last_exception:
             raise last_exception
@@ -299,17 +299,14 @@ class KiloGatewayClient:
             )
         except KiloGatewayError:
             # If we don't have a token, try anonymous (no auth)
-            try:
-                response = requests.get(
-                    GATEWAY_MODELS_ENDPOINT,
-                    timeout=self.request_timeout,
-                    headers={"Content-Type": "application/json"},
-                )
-                if response.ok:
-                    result = response.json()
-                else:
-                    raise
-            except Exception:
+            response = requests.get(
+                GATEWAY_MODELS_ENDPOINT,
+                timeout=self.request_timeout,
+                headers={"Content-Type": "application/json"},
+            )
+            if response.ok:
+                result = response.json()
+            else:
                 raise
 
         models_data = result.get("data", result) if isinstance(result, dict) else result
