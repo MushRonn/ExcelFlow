@@ -212,7 +212,10 @@ class Agent:
             self._thread = threading.Thread(target=self._run_loop, args=(instruction,), daemon=True)
             self._thread.start()
 
-            self.status = AgentStatus.RUNNING
+            # Only promote to RUNNING if the worker has not already finished.
+            with self._lock:
+                if self.status == AgentStatus.STARTING:
+                    self.status = AgentStatus.RUNNING
             self.event_bus.emit(Event("agent_started", {
                 "instruction": self._current_instruction,
             }))

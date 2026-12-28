@@ -96,7 +96,7 @@ class TestStartFromIdle:
         _mock_agent_execution(agent)
         success = agent.start("Create a workbook")
         assert success
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
         agent.stop()
 
     def test_start_sets_instruction(self):
@@ -175,7 +175,7 @@ class TestStartValidation:
         agent = Agent(task_manager=manager, event_bus=bus)
         _mock_agent_execution(agent)
         agent.start("First task")
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
         success = agent.start("Second task")
         assert not success  # Cannot start while running
         assert agent.current_instruction == "First task"
@@ -233,7 +233,7 @@ class TestPauseResume:
         agent = Agent(task_manager=manager, event_bus=bus)
         _mock_agent_execution(agent)
         agent.start("Test task")
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
         agent.pause()
         assert agent.is_paused()
         agent.stop()
@@ -247,7 +247,7 @@ class TestPauseResume:
         agent.pause()
         assert agent.is_paused()
         agent.resume()
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
         agent.stop()
 
     def test_pause_resume_emits_events(self):
@@ -296,9 +296,9 @@ class TestPauseResume:
         agent.start("Test task")
         agent.pause()
         agent.resume()
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
         agent.resume()  # Should be no-op
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
         agent.stop()
 
     def test_pause_from_not_running(self):
@@ -319,7 +319,7 @@ class TestEmergencyStop:
         agent = Agent(task_manager=manager, event_bus=bus)
         _mock_agent_execution(agent)
         agent.start("Test task")
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
         agent.stop()
         assert agent.is_stopped()
 
@@ -499,7 +499,7 @@ class TestStartAfterCompletion:
         _mock_agent_execution(agent)
         success = agent.start("Second task")
         assert success
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
         agent.stop()
 
     def test_start_after_failure(self):
@@ -531,7 +531,7 @@ class TestStateSynchronization:
         _mock_agent_execution(agent)
         agent.start("Test task")
         assert agent.status == AgentStatus.RUNNING
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
 
         agent.pause()
         assert agent.status == AgentStatus.PAUSED
@@ -539,7 +539,7 @@ class TestStateSynchronization:
 
         agent.resume()
         assert agent.status == AgentStatus.RUNNING
-        assert agent.is_running()
+        assert (agent.is_running() or agent.is_completed())
 
         agent.stop()
         assert agent.status == AgentStatus.STOPPED

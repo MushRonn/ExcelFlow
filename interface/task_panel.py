@@ -82,7 +82,10 @@ class TaskPanel(QWidget):
             self.start_requested.emit(instruction)
 
     def _on_pause(self) -> None:
-        self.pause_requested.emit()
+        if self.pause_button.text() == "Resume":
+            self.resume_requested.emit()
+        else:
+            self.pause_requested.emit()
 
     def _on_stop(self) -> None:
         self.stop_requested.emit()
@@ -203,13 +206,6 @@ class TaskPanel(QWidget):
         self.progress.setValue(int(percent))
         self.status_label.setText(stage)
         self.status_label.setStyleSheet("color: #4fc3f7; font-weight: bold;")
-
-    def set_paused(self, paused: bool) -> None:
-        """Deprecated: use set_paused() without arg or set_resuming()."""
-        if paused:
-            self.set_paused()
-        else:
-            self.set_running()
 
     def clear(self) -> None:
         self.instruction_input.clear()

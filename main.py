@@ -359,6 +359,7 @@ def main() -> None:
     # Connect UI signals - note: task_panel emits pause_requested and resume_requested
     window.task_panel.start_requested.connect(on_task_start)
     window.task_panel.pause_requested.connect(on_task_pause)
+    window.task_panel.resume_requested.connect(on_task_resume)
     window.task_panel.stop_requested.connect(on_task_stop)
     window.settings_panel.settings_changed.connect(on_settings_changed)
 

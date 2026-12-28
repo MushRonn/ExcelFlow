@@ -161,3 +161,9 @@ class ScreenAnalyzer:
     ) -> float:
         """Compare two screenshots and return similarity score."""
         return self.recognizer.compare_images(before_path, after_path)
+
+
+def analyze_screen(image_path: str) -> ScreenAnalysis:
+    """Analyze a screenshot and return UI state."""
+    analyzer = ScreenAnalyzer()
+    return analyzer.analyze(image_path)

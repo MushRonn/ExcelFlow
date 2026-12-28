@@ -80,15 +80,31 @@ class KiloTokenData:
         self.scope = scope
         self.refresh_token_expires_in = refresh_token_expires_in
         self.client_id = client_id
-        self.obtained_at = obtained_at if obtained_at is not None else time.time()
+        if obtained_at is None:
+            self.obtained_at = time.time()
+        else:
+            try:
+                value = float(obtained_at)
+            except (TypeError, ValueError):
+                value = 0.0
+            import math
+            if isinstance(obtained_at, bool) or not math.isfinite(value):
+                value = 0.0
+            self.obtained_at = value
         self._lock = threading.Lock()
 
     def is_expired(self, margin_seconds: float = 30.0) -> bool:
         """Check if the access token is expired (with margin)."""
         if not self.access_token:
             return True
-        elapsed = time.time() - self.obtained_at
-        return elapsed >= (self.expires_in - margin_seconds)
+        try:
+            elapsed = time.time() - float(self.obtained_at)
+        except (TypeError, ValueError):
+            return True
+        try:
+            return elapsed >= (self.expires_in - margin_seconds)
+        except (TypeError, ValueError):
+            return True
 
     def has_refresh_token(self) -> bool:
         return bool(self.refresh_token)
@@ -107,6 +123,20 @@ class KiloTokenData:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "KiloTokenData":
+        if "obtained_at" in data:
+            raw = data.get("obtained_at")
+            if raw is None or isinstance(raw, bool):
+                obtained_at = 0.0
+            else:
+                try:
+                    value = float(raw)
+                except (TypeError, ValueError):
+                    obtained_at = 0.0
+                else:
+                    import math
+                    obtained_at = value if math.isfinite(value) else 0.0
+        else:
+            obtained_at = None
         return cls(
             access_token=data["access_token"],
             refresh_token=data.get("refresh_token"),
@@ -114,7 +144,7 @@ class KiloTokenData:
             scope=data.get("scope", DEFAULT_SCOPES),
             refresh_token_expires_in=data.get("refresh_token_expires_in"),
             client_id=data.get("client_id"),
-            obtained_at=data.get("obtained_at"),
+            obtained_at=obtained_at,
         )
 
 
