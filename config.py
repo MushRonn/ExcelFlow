@@ -9,14 +9,16 @@ LOGS_DIR = PROJECT_ROOT / "logs"
 SCREENSHOTS_DIR = PROJECT_ROOT / "logs" / "screenshots"
 
 # AI Provider settings
-DEFAULT_PROVIDER = "anthropic"  # anthropic, gemini, openai
+DEFAULT_PROVIDER = "anthropic"  # anthropic, gemini, kilo, openai
 DEFAULT_MODEL_CLAUDE = "claude-3-5-sonnet-20241022"
 DEFAULT_MODEL_GEMINI = "gemini-1.5-pro"
+DEFAULT_MODEL_KILO = "kilo-auto/kilo-claude-sonnet-4"
 DEFAULT_MODEL_OPENAI = "gpt-4o"
 
 # API keys from environment
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+KILO_API_KEY = os.getenv("KILO_API_KEY", "")  # Not used for Kilo OAuth, kept for interface compatibility
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
 
 # Model parameters

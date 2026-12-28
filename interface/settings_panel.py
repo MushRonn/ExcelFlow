@@ -5,7 +5,7 @@ AI provider, model, API configuration, and automation preferences.
 
 from __future__ import annotations
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QPushButton,
     QLabel, QComboBox, QLineEdit, QGroupBox, QFormLayout,
@@ -30,13 +30,15 @@ class SettingsPanel(QWidget):
         provider_layout = QFormLayout(provider_group)
 
         self.provider_combo = QComboBox()
-        self.provider_combo.addItems(["anthropic", "gemini", "openai"])
+        self.provider_combo.addItems(["anthropic", "gemini", "kilo", "openai"])
+        self.provider_combo.currentTextChanged.connect(self._on_provider_changed)
         provider_layout.addRow("Provider:", self.provider_combo)
 
         self.model_combo = QComboBox()
         self.model_combo.addItems([
             "claude-3-5-sonnet-20241022",
             "gemini-1.5-pro",
+            "kilo-auto/kilo-claude-sonnet-4",
             "gpt-4o",
         ])
         provider_layout.addRow("Model:", self.model_combo)
@@ -45,6 +47,31 @@ class SettingsPanel(QWidget):
         self.api_key_input.setEchoMode(QLineEdit.EchoMode.Password)
         self.api_key_input.setPlaceholderText("API key (or set via environment variable)")
         provider_layout.addRow("API Key:", self.api_key_input)
+
+        # Kilo-specific OAuth controls (hidden unless Kilo is selected)
+        self.kilo_widget = QWidget()
+        kilo_layout = QHBoxLayout(self.kilo_widget)
+        kilo_layout.setContentsMargins(0, 0, 0, 0)
+
+        self.kilo_connect_button = QPushButton("Connect to Kilo Code")
+        self.kilo_connect_button.setToolTip("Authenticate via OAuth 2.1 with Kilo Code")
+        self.kilo_connect_button.clicked.connect(self._on_kilo_connect)
+        kilo_layout.addWidget(self.kilo_connect_button)
+
+        self.kilo_disconnect_button = QPushButton("Disconnect")
+        self.kilo_disconnect_button.setToolTip("Revoke Kilo OAuth tokens and disconnect")
+        self.kilo_disconnect_button.clicked.connect(self._on_kilo_disconnect)
+        self.kilo_disconnect_button.setEnabled(False)
+        kilo_layout.addWidget(self.kilo_disconnect_button)
+
+        self.kilo_status_label = QLabel("Not connected")
+        self.kilo_status_label.setStyleSheet("color: gray; font-style: italic;")
+        kilo_layout.addWidget(self.kilo_status_label)
+
+        kilo_layout.addStretch()
+
+        provider_layout.addRow("Kilo OAuth:", self.kilo_widget)
+        self.kilo_widget.setVisible(False)
 
         self.validate_button = QPushButton("Validate Connection")
         self.validate_button.clicked.connect(self._on_validate)
@@ -110,6 +137,55 @@ class SettingsPanel(QWidget):
 
         layout.addStretch()
 
+    def _on_provider_changed(self, provider_name: str) -> None:
+        """Handle provider selection change."""
+        is_kilo = provider_name == "kilo"
+        self.kilo_widget.setVisible(is_kilo)
+        self.api_key_input.setVisible(not is_kilo)
+
+        # Update model combo based on provider
+        if is_kilo:
+            self.model_combo.clear()
+            self.model_combo.addItems([
+                "kilo-auto/kilo-claude-sonnet-4",
+                "kilo-auto/kilo-claude-haiku-3-5",
+                "kilo-auto/kilo-gpt-5-mini",
+            ])
+        elif provider_name == "anthropic":
+            self.model_combo.clear()
+            self.model_combo.addItems([
+                "claude-3-5-sonnet-20241022",
+                "claude-3-5-haiku-20241022",
+                "claude-3-opus-20240229",
+            ])
+        elif provider_name == "gemini":
+            self.model_combo.clear()
+            self.model_combo.addItems([
+                "gemini-1.5-pro",
+                "gemini-1.5-flash",
+            ])
+        elif provider_name == "openai":
+            self.model_combo.clear()
+            self.model_combo.addItems([
+                "gpt-4o",
+                "gpt-4o-mini",
+                "gpt-3.5-turbo",
+            ])
+
+    def _on_kilo_connect(self) -> None:
+        """Initiate Kilo OAuth connection."""
+        self.settings_changed.emit({
+            "action": "kilo_connect",
+            "provider": "kilo",
+        })
+
+    def _on_kilo_disconnect(self) -> None:
+        """Disconnect from Kilo."""
+        self.settings_changed.emit({
+            "action": "kilo_disconnect",
+            "provider": "kilo",
+        })
+
     def _on_validate(self) -> None:
         provider = self.provider_combo.currentText()
         api_key = self.api_key_input.text().strip()
@@ -125,6 +201,7 @@ class SettingsPanel(QWidget):
             "provider": self.provider_combo.currentText(),
             "model": self.model_combo.currentText(),
             "api_key": self.api_key_input.text().strip(),
+            "kilo_connected": self.kilo_connect_button.isEnabled() == False and self.kilo_disconnect_button.isEnabled(),
             "typing_speed": self.typing_speed.value(),
             "mouse_speed": self.mouse_speed.value(),
             "action_timeout": self.action_timeout.value(),
@@ -147,3 +224,19 @@ class SettingsPanel(QWidget):
         self.emergency_stop_cb.setChecked(settings.get("emergency_stop", True))
         self.pause_resume_cb.setChecked(settings.get("pause_resume", True))
         self.focus_guard_cb.setChecked(settings.get("focus_guard", True))
+
+        # Update visibility for Kilo widget
+        is_kilo = settings.get("provider", "anthropic") == "kilo"
+        self.kilo_widget.setVisible(is_kilo)
+        self.api_key_input.setVisible(not is_kilo)
+
+        # Update Kilo connection state
+        kilo_connected = settings.get("kilo_connected", False)
+        self.kilo_connect_button.setEnabled(not kilo_connected)
+        self.kilo_disconnect_button.setEnabled(kilo_connected)
+        self.kilo_status_label.setText(
+            "Connected" if kilo_connected else "Not connected"
+        )
+        self.kilo_status_label.setStyleSheet(
+            "color: green; font-weight: bold;" if kilo_connected else "color: gray; font-style: italic;"
+        )
