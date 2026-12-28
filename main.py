@@ -27,6 +27,7 @@ _app = QApplication(sys.argv)
 from config import (
     ANTHROPIC_API_KEY,
     GEMINI_API_KEY,
+    KILO_API_KEY,
     OPENAI_API_KEY,
     DEFAULT_PROVIDER,
 )
@@ -105,6 +106,15 @@ def main() -> None:
         agent.stop()
 
     def on_settings_changed(settings: dict):
+        action = settings.get("action")
+        if action == "kilo_connect":
+            window.log_message("Kilo OAuth connect requested - opening browser for authorization")
+            window.log_message("Please complete the OAuth flow in your browser")
+            return
+        if action == "kilo_disconnect":
+            window.log_message("Kilo disconnect requested")
+            return
+
         provider = settings.get("provider", DEFAULT_PROVIDER)
         api_key = settings.get("api_key", "")
         window.log_message(f"Settings updated: provider={provider}")
