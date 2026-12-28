@@ -12,7 +12,17 @@ import os
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# Create QApplication before importing any pyautogui-dependent modules.
+# PyAutoGUI calls SetProcessDpiAwarenessContext() on Windows at import
+# time. If pyautogui is imported before QApplication is created, Qt's
+# Per-Monitor V2 DPI awareness initialization (DPI_AWARENESS_CONTEXT_
+# PER_MONITOR_AWARE_V2) fails with "SetProcessDpiAwarenessContext()
+# failed: Access is denied." By creating QApplication first, Qt
+# initializes DPI awareness and preserves the default Per-Monitor V2
+# context without forcing a different awareness level.
 from PySide6.QtWidgets import QApplication
+
+_app = QApplication(sys.argv)
 
 from config import (
     ANTHROPIC_API_KEY,
@@ -28,14 +38,14 @@ from safety.controller import PauseController
 from safety.input_gate import input_gate
 from safety.focus_guard import focus_guard
 from interface.window import MainWindow
-from interface.styles import apply_styles
 
 
 def create_app() -> QApplication:
     """Create and configure the Qt application."""
-    app = QApplication(sys.argv)
-    apply_styles(app)
-    return app
+    from interface.styles import apply_styles
+
+    apply_styles(_app)
+    return _app
 
 
 def create_agent(
@@ -154,6 +164,8 @@ def main() -> None:
 
     print("AutoExcel started successfully.")
     print("Safety: Ctrl+Alt+F12 = Emergency Stop, Ctrl+Alt+F11 = Pause/Resume")
+    print("Window: AutoExcel remains visible during all automation. Chrome may become")
+    print("        the foreground window for input, but AutoExcel stays open.")
 
     sys.exit(app.exec())
 
