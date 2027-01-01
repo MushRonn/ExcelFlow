@@ -141,3 +141,72 @@ class TestProviderFactory:
         valid, message = ProviderFactory.validate_provider("anthropic")
         # No API key set, should be invalid
         assert not valid
+
+
+class TestGeminiProviderMigration:
+    """Unit tests for GeminiProvider migrated to google-genai SDK."""
+
+    def test_gemini_complete_success_with_system_instruction(self):
+        from unittest.mock import MagicMock, patch
+        from ai.providers.gemini import GeminiProvider
+
+        mock_response = MagicMock()
+        mock_response.text = "OK"
+        mock_response.usage_metadata = MagicMock(
+            prompt_token_count=10,
+            candidates_token_count=2,
+            total_token_count=12,
+        )
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+
+        with patch("ai.providers.gemini.genai.Client", return_value=mock_client) as client_cls:
+            provider = GeminiProvider(api_key="test-key", model="gemini-1.5-flash")
+            client_cls.assert_called_once_with(api_key="test-key")
+
+            result = provider.complete("Ping", system_prompt="Reply OK", max_tokens=128, temperature=0.1)
+
+        assert result.success is True
+        assert result.content == "OK"
+        assert result.provider == "gemini"
+        assert result.model == "gemini-1.5-flash"
+        assert result.usage == {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12}
+
+        call_kwargs = mock_client.models.generate_content.call_args.kwargs
+        assert call_kwargs["model"] == "gemini-1.5-flash"
+        assert call_kwargs["contents"] == "Ping"
+        assert call_kwargs["config"].system_instruction == "Reply OK"
+        assert call_kwargs["config"].max_output_tokens == 128
+
+    def test_gemini_complete_handles_exception(self):
+        from unittest.mock import MagicMock, patch
+        from ai.providers.gemini import GeminiProvider
+
+        mock_client = MagicMock()
+        mock_client.models.generate_content.side_effect = RuntimeError("quota exceeded")
+
+        with patch("ai.providers.gemini.genai.Client", return_value=mock_client):
+            provider = GeminiProvider(api_key="test-key")
+            result = provider.complete("Ping")
+
+        assert result.success is False
+        assert result.content == ""
+        assert "quota exceeded" in (result.error or "")
+
+    def test_gemini_validate_connection_and_models(self):
+        from unittest.mock import MagicMock, patch
+        from ai.providers.gemini import GeminiProvider
+
+        mock_response = MagicMock()
+        mock_response.text = "OK"
+        mock_response.usage_metadata = None
+        mock_client = MagicMock()
+        mock_client.models.generate_content.return_value = mock_response
+
+        with patch("ai.providers.gemini.genai.Client", return_value=mock_client):
+            provider = GeminiProvider(api_key="test-key")
+            assert provider.validate_connection() is True
+            models = provider.get_available_models()
+            assert "gemini-1.5-pro" in models
+            assert "gemini-1.5-flash" in models

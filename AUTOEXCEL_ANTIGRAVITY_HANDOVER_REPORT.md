@@ -203,3 +203,61 @@ Add `pytest.ini` (`testpaths = tests`) and implement a real non-intrusive Window
 ## 6. Next Recommended Task
 
 Add `pytest.ini` (`testpaths = tests`) so running `pytest` from the repository root does not scan `.venv/`, migrate `ai/providers/gemini.py` from `google.generativeai` to `google.genai`, and run a supervised live desktop test against Chrome and a synthetic Excel Online workbook (verifying physical `Ctrl+Alt+F12` emergency stop, `Ctrl+Alt+F11` pause/resume, FocusGuard enforcement, and live Tesseract OCR).
+
+---
+
+# Phase 3 — Live Windows Desktop Readiness, `pytest.ini`, Gemini Migration & Environment Validation
+
+**Date:** 2027-01-01  
+**Full Test Suite (`C:\Python315\python.exe -m pytest -q --tb=short`):** **265 passed, 0 failed, 0 warnings in 19.16s**
+
+## 1. Completed Automation & Configuration Upgrades
+
+1. **`pytest.ini` added:**
+   - Configured `testpaths = tests`, `python_files = test_*.py`, `python_classes = Test*`, `python_functions = test_*`.
+   - Verified bare `C:\Python315\python.exe -m pytest -q --tb=short` discovers all 265 tests without scanning `.venv/` or stalling.
+
+2. **Gemini Provider migrated from deprecated `google.generativeai` to `google-genai 3.12.0`:**
+   - Installed `google-genai 3.12.0` (compatible wheel for Python 3.15).
+   - Updated `ai/providers/gemini.py` to use `google.genai.Client(api_key=api_key)`, `types.GenerateContentConfig(..., system_instruction=...)`, and `self._client.models.generate_content(...)`, preserving `AIProvider` interface, response normalization, error handling, and usage metadata extraction (`prompt_tokens`, `completion_tokens`, `total_tokens`).
+   - Updated `requirements.txt` (`google-genai>=1.0.0`).
+   - Added 3 unit tests in `tests/test_ai.py` (`TestGeminiProviderMigration`).
+   - Zero `FutureWarning` messages remain in the test suite.
+   - **Note:** Live Gemini API calls were not executed (no API key tested in this run).
+
+## 2. Live Windows Environment Validation Results
+
+| Check | Result | Details |
+|---|---|---|
+| Google Chrome installed | **PASS** | `C:\Program Files\Google\Chrome\Application\chrome.exe` exists |
+| Live screenshot capture (`capture_screen()`) | **PASS** | Saved real 368,520-byte PNG to `C:\Users\MushRon\OneDrive\Desktop\ExcelFlow\logs\screenshots\phase3_live_check.png` |
+| Live Tesseract OCR executable (`tesseract.exe`) | **MISSING (Blocked)** | Not found on `PATH`, `C:\Program Files\Tesseract-OCR\tesseract.exe`, `C:\Program Files (x86)\Tesseract-OCR\tesseract.exe`, or `%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe` |
+| Live `analyze_screen()` (unmocked) | **BLOCKED by Tesseract** | Raises `pytesseract.pytesseract.TesseractNotFoundError: tesseract is not installed or it's not in your PATH.` |
+| Live `FocusGuard.get_active_window_title()` | **PASS** | Returned `'Facebook - Google Chrome'` (`IS_CHROME_FOCUSED: True`) |
+| Desktop GUI smoke test | **PASS** | `GUI_SMOKE_EXIT: 0` |
+| Syntax check (`py_compile`) | **PASS** | Exited `0` on `ai/providers/gemini.py`, `main.py`, `core/agent.py`, `safety/emergency_stop.py`, `safety/controller.py`, `automation/actions.py` |
+
+## 3. Important Live Safety Finding (`FocusGuard`)
+
+- During the read-only live check, `FocusGuard` returned `IS_CHROME_FOCUSED: True` for the window title `'Facebook - Google Chrome'`.
+- Because `FocusGuard` matches `"chrome" in title.lower()`, any non-Excel browser tab in Chrome passes `is_chrome_focused()`. Before running unsupervised Excel Online typing, `FocusGuard` should optionally enforce `"excel"` in the window title when interacting with Excel Online.
+
+## 4. Supervised Tests Still Pending User Interaction
+
+- **Tesseract OCR installation:** Install Tesseract OCR for Windows (e.g., `winget install UB-Mannheim.TesseractOCR` or official installer to `C:\Program Files\Tesseract-OCR\`) and ensure `tesseract.exe` is on `PATH` (or configure `pytesseract.pytesseract.tesseract_cmd`), then re-run live unmocked `analyze_screen()`.
+- **Physical hotkey verification:** Confirm live physical `Ctrl+Alt+F12` (Emergency Stop) and `Ctrl+Alt+F11` (Pause/Resume) presses while AutoExcel is open and running.
+- **Supervised Chrome + Excel Online workflow:** Open Chrome, manually sign in to Microsoft Excel Online, open a dedicated synthetic workbook, create `AutoExcel_Test`, enter synthetic employee rows + formula + header formatting + table, verify screenshots, and save. **Not yet executed** — awaiting Tesseract installation and user confirmation for manual login.
+
+## 5. Files Modified in Phase 3 (Uncommitted)
+
+- `pytest.ini` (new)
+- `ai/providers/gemini.py`
+- `requirements.txt`
+- `tests/test_ai.py`
+- `AUTOEXCEL_ANTIGRAVITY_HANDOVER_REPORT.md`
+
+## 6. Next Recommended Phase
+
+1. Install Tesseract OCR on Windows and re-run live unmocked `analyze_screen()` on a screenshot.
+2. Add an optional `require_excel: bool` check in `FocusGuard` so typing into non-Excel Chrome tabs (e.g., Facebook) is blocked during Excel automation.
+3. Run the supervised live Chrome + Excel Online `AutoExcel_Test` workbook test with manual Microsoft login and physical `Ctrl+Alt+F12` / `Ctrl+Alt+F11` verification.
