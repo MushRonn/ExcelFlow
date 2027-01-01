@@ -455,3 +455,37 @@ Add `pytest.ini` (`testpaths = tests`) so running `pytest` from the repository r
 - Preserved passive Win32 `GetAsyncKeyState` polling, edge detection, thread safety, and clean shutdown behavior.
 - Verified: `Ctrl+Alt+F8` pauses active task, resumes paused task, and cannot restart a `STOPPED` task; `Ctrl+Alt+F12` still triggers Emergency Stop.
 - **Ready for Stage 3 supervised physical hotkey testing.**
+
+---
+
+# F8 Standalone Pause/Resume Hook (`WH_KEYBOARD_LL`)
+
+**Date:** 2027-01-01  
+**Full Test Suite (`C:\Python315\python.exe -m pytest -q --tb=short`):** **297 passed, 0 failed, 0 skipped, 0 warnings in 19.45s** (+2 new tests)
+
+## 1. Architecture & Implementation
+
+- **Pause/Resume:** Changed from `Ctrl+Alt+F8` to **`F8` alone** (`_VK_F8 = 0x77`).
+- **Emergency Stop:** Remains **`Ctrl+Alt+F12` (`_VK_F12 = 0x7B`)** on its own independent listener thread.
+- **`safety/controller.py`:** Replaced polling with a Windows low-level keyboard hook (`WH_KEYBOARD_LL`) running on a dedicated message-loop thread (`PauseHotkeyHook`) plus an off-hook notifier thread (`PauseToggleNotifier`) so callbacks never block the Windows hook chain:
+  - Suppresses both `WM_KEYDOWN`/`WM_SYSKEYDOWN` and matching `WM_KEYUP`/`WM_SYSKEYUP` for standalone `F8` (returns `1` instead of calling `CallNextHookEx`) so Excel Online does not receive `F8` or enter Extend Selection mode.
+  - Ignores modifier chords (`Ctrl+F8`, `Alt+F8`, `Shift+F8`, `Win+F8`), injected/synthetic keys (`LLKHF_INJECTED`), and non-`F8` keys.
+  - Deduplicates repeated keydown events while `F8` is held (`_f8_held`).
+  - Only captures/suppresses when `should_capture()` returns `True` (wired in `main.py` to `agent.is_running() or agent.is_paused()`), so `F8` passes through normally when AutoExcel is `IDLE`, `STOPPED`, `COMPLETED`, or `FAILED` and cannot restart stopped/completed tasks.
+  - Keeps a strong reference to `_HOOKPROC` to prevent garbage collection; always calls `UnhookWindowsHookEx` in `finally:` on shutdown via `PostThreadMessageW(WM_QUIT)`.
+  - Reports hook installation failures via `hook_installed` / `hook_error` (logged as a `WARNING` in `main.py`) without affecting `EmergencyStop`.
+
+## 2. Files Updated (Uncommitted)
+
+- `config.py` (`PAUSE_RESUME_KEY = "f8"`)
+- `safety/controller.py` (`WH_KEYBOARD_LL` hook implementation)
+- `interface/settings_panel.py` (`"Enable pause/resume (F8)"`)
+- `main.py` (capture predicate wired, hook failure warning logged, startup banner updated)
+- `README.md` (shortcut docs updated)
+- `tests/test_safety.py` (hook start/stop, F8 suppression & hold dedup, pass-through rules, hook failure handling, stopped-task protection)
+- `AUTOEXCEL_ANTIGRAVITY_HANDOVER_REPORT.md`
+
+## 3. Physical Testing Status
+
+- Automated unit tests and `py_compile` passed (`297 passed, 0 failed, 0 skipped, 0 warnings in 19.45s`).
+- **Physical interception of a real `F8` keypress against Excel Online (confirming Extend Selection does NOT activate) and physical `Ctrl+Alt+F12` Emergency Stop have NOT yet been executed.** Awaiting user approval before beginning physical hotkey testing.

@@ -42,7 +42,7 @@ EXCEL_ONLINE_URL = "https://www.office.com/launch/excel"
 
 # Safety settings
 EMERGENCY_STOP_KEY = "ctrl+alt+f12"
-PAUSE_RESUME_KEY = "ctrl+alt+f8"
+PAUSE_RESUME_KEY = "f8"
 FAILSAFE_ENABLED = True
 
 # Ensure directories exist

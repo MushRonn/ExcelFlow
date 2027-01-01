@@ -114,6 +114,7 @@ def create_agent(
         else:
             agent.resume()
 
+    pause_controller.set_capture_predicate(lambda: agent.is_running() or agent.is_paused())
     pause_controller.register_callback(_on_global_pause_toggle)
 
     return agent
@@ -390,9 +391,14 @@ def main() -> None:
     # Set API keys in environment if provided via settings
     # (They should already be set via .env or environment variables)
 
-    # Start passive global hotkey listeners (Ctrl+Alt+F12 / Ctrl+Alt+F8)
+    # Start global hotkey listeners (Ctrl+Alt+F12 emergency stop / F8 hook pause-resume)
     input_gate.emergency_stop.start_listener()
     input_gate.pause_controller.start_listener()
+    if not input_gate.pause_controller.hook_installed:
+        window.log_message(
+            f"F8 hotkey hook unavailable: {input_gate.pause_controller.hook_error or 'unknown error'}",
+            "WARNING",
+        )
 
     def _on_about_to_quit():
         """Clean up hotkey listeners, active OAuth listener, and agent on shutdown."""
@@ -408,7 +414,7 @@ def main() -> None:
     app.aboutToQuit.connect(_on_about_to_quit)
 
     print("AutoExcel started successfully.")
-    print("Safety: Ctrl+Alt+F12 = Emergency Stop, Ctrl+Alt+F8 = Pause/Resume")
+    print("Safety: Ctrl+Alt+F12 = Emergency Stop, F8 = Pause/Resume")
     print("Window: AutoExcel remains visible during all automation. Chrome may become")
     print("        the foreground window for input, but AutoExcel stays open.")
 

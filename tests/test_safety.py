@@ -203,17 +203,14 @@ class TestPhase2SafetyRegressions:
             assert not estop._running
 
     def test_pause_listener_starts_and_stops_cleanly(self):
-        """PauseController listener thread starts and exits cleanly."""
-        from unittest.mock import patch
-
+        """PauseController WH_KEYBOARD_LL hook thread starts and exits cleanly."""
         pc = PauseController()
-        with patch("safety.controller._is_pause_hotkey_pressed", return_value=False):
-            pc.start_listener()
-            assert pc._listener_thread is not None
-            assert pc._listener_thread.is_alive()
-            pc.stop_listener()
-            assert pc._listener_thread is None
-            assert not pc._running
+        pc.start_listener()
+        assert pc._listener_thread is not None or pc.hook_error is not None
+        pc.stop_listener()
+        assert pc._listener_thread is None
+        assert not pc._running
+        assert not pc.hook_installed
 
     def test_action_executor_does_not_retry_on_emergency_stop(self):
         """EmergencyStopException must halt execution immediately with retry_count == 0."""
@@ -329,7 +326,7 @@ class TestStrictExcelFocusGuard:
             mock_click.assert_not_called()
 
     def test_hotkey_listener_edge_triggers_stop_and_pause(self):
-        """Controlled test verifying Ctrl+Alt+F12 triggers stop and Ctrl+Alt+F8 toggles pause."""
+        """Controlled test verifying Ctrl+Alt+F12 triggers stop and F8 suppresses/toggles pause."""
         import time
         from unittest.mock import patch
 
@@ -345,16 +342,30 @@ class TestStrictExcelFocusGuard:
         assert estop.is_stopped() is True
         assert len(triggers) == 1
 
-        # Pause/Resume: false -> true -> false -> true (toggles twice: pause then resume)
-        pc = PauseController()
-        states = []
-        pc.register_callback(lambda p: states.append(p))
-        pseq = iter([False, True, False, True, False])
-        with patch("safety.controller._is_pause_hotkey_pressed", side_effect=lambda: next(pseq, False)):
-            pc.start_listener()
-            time.sleep(0.35)
-            pc.stop_listener()
-        assert states == [True, False]
+        # Pause/Resume (F8): keydown suppresses + toggles once, held repeat suppresses without toggle,
+        # keyup suppresses and resets hold, next keydown resumes.
+        from safety.controller import _VK_F8, _WM_KEYDOWN, _WM_KEYUP
+
+        pc = PauseController(should_capture=lambda: True)
+        assert pc.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=False) is True
+        assert pc._toggle_event.is_set()
+        pc._toggle_event.clear()
+        pc.toggle()
+        assert pc.is_paused() is True
+
+        # Held key repeat: still suppressed, must NOT toggle again
+        assert pc.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=False) is True
+        assert not pc._toggle_event.is_set()
+        assert pc.is_paused() is True
+
+        # Key release: suppressed, clears held flag
+        assert pc.handle_key_event(_VK_F8, _WM_KEYUP, modifier_held=False) is True
+        assert pc._f8_held is False
+
+        # Second F8 press resumes
+        assert pc.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=False) is True
+        assert pc._toggle_event.is_set()
+        pc.toggle()
         assert pc.is_paused() is False
 
     @pytest.mark.parametrize("action_type", ["press_key", "hotkey", "scroll"])
@@ -410,19 +421,60 @@ class TestStrictExcelFocusGuard:
         with patch.object(fg, "get_active_window_title", return_value="AutoExcel_Test - Google Chrome"):
             assert fg.is_excel_online_focused() is False
 
-    def test_pause_resume_shortcut_is_ctrl_alt_f8(self):
-        """Pause/Resume shortcut is configured as Ctrl+Alt+F8 (VK_F8=0x77); Emergency Stop remains F12."""
+    def test_pause_resume_shortcut_is_f8(self):
+        """Pause/Resume shortcut is configured as F8 (VK_F8=0x77); Emergency Stop remains F12."""
         from config import EMERGENCY_STOP_KEY, PAUSE_RESUME_KEY
         from safety.controller import _VK_F8
 
-        assert PAUSE_RESUME_KEY == "ctrl+alt+f8"
+        assert PAUSE_RESUME_KEY == "f8"
         assert EMERGENCY_STOP_KEY == "ctrl+alt+f12"
         assert _VK_F8 == 0x77
-        assert PauseController().hotkey == "ctrl+alt+f8"
+        assert PauseController().hotkey == "f8"
         assert EmergencyStop().hotkey == "ctrl+alt+f12"
 
+    def test_f8_passes_through_when_not_capturing_or_modified_or_injected(self):
+        """F8 must pass through when AutoExcel shouldn't capture, modifier is held, or key is injected."""
+        from safety.controller import _LLKHF_INJECTED, _VK_F8, _WM_KEYDOWN, _WM_KEYUP
+
+        # Not capturable (e.g., IDLE/STOPPED/COMPLETED)
+        pc_idle = PauseController(should_capture=lambda: False)
+        assert pc_idle.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=False) is False
+        assert pc_idle.handle_key_event(_VK_F8, _WM_KEYUP, modifier_held=False) is False
+        assert not pc_idle._toggle_event.is_set()
+
+        # Modifier held (e.g., Ctrl+F8 / Alt+F8)
+        pc_active = PauseController(should_capture=lambda: True)
+        assert pc_active.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=True) is False
+        assert not pc_active._toggle_event.is_set()
+
+        # Injected/synthetic key event
+        assert pc_active.handle_key_event(_VK_F8, _WM_KEYDOWN, flags=_LLKHF_INJECTED, modifier_held=False) is False
+        assert not pc_active._toggle_event.is_set()
+
+        # Non-F8 key passes straight through
+        assert pc_active.handle_key_event(0x41, _WM_KEYDOWN, modifier_held=False) is False
+
+    def test_f8_hook_failure_reports_error_safely(self):
+        """If SetWindowsHookExW fails, hook_installed is False and hook_error is set."""
+        from unittest.mock import MagicMock, patch
+
+        fake_user32 = MagicMock()
+        fake_user32.SetWindowsHookExW.return_value = 0
+        fake_kernel32 = MagicMock()
+        fake_kernel32.GetCurrentThreadId.return_value = 1234
+
+        pc = PauseController()
+        with patch("safety.controller.sys.platform", "win32"), \
+             patch("safety.controller.ctypes.windll.user32", fake_user32), \
+             patch("safety.controller.ctypes.windll.kernel32", fake_kernel32), \
+             patch("safety.controller.ctypes.GetLastError", return_value=5):
+            pc.start_listener()
+            assert pc.hook_installed is False
+            assert "SetWindowsHookExW failed" in (pc.hook_error or "")
+            pc.stop_listener()
+
     def test_pause_hotkey_toggles_agent_and_cannot_restart_stopped_task(self):
-        """Ctrl+Alt+F8 pauses active task, resumes paused task, and cannot restart a stopped task."""
+        """F8 pauses active task, resumes paused task, and cannot restart a stopped/completed task."""
         import threading
         from core.task_manager import TaskManager
         from core.events import EventBus
