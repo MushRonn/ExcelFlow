@@ -102,7 +102,7 @@ AutoExcel/
 
 3. **Provider-Independent AI**: Supports Anthropic Claude, Google Gemini, and OpenAI-compatible models through a common interface.
 
-4. **Safety First**: Emergency stop (Ctrl+Alt+F12), pause/resume (Ctrl+Alt+F11), focus verification, and approval requirements for destructive operations.
+4. **Safety First**: Emergency stop (Ctrl+Alt+F12), pause/resume (Ctrl+Alt+F8), focus verification, and approval requirements for destructive operations.
 
 5. **Observe-Plan-Act-Verify Loop**: The agent continuously observes screen state, plans actions, executes them, and verifies results.
 
@@ -153,7 +153,7 @@ python main.py
 ### Safety Hotkeys
 
 - **Ctrl+Alt+F12**: Emergency stop - immediately halts all automation
-- **Ctrl+Alt+F11**: Pause/resume automation
+- **Ctrl+Alt+F8**: Pause/resume automation
 
 ### Workflow
 

@@ -329,7 +329,7 @@ class TestStrictExcelFocusGuard:
             mock_click.assert_not_called()
 
     def test_hotkey_listener_edge_triggers_stop_and_pause(self):
-        """Controlled test verifying Ctrl+Alt+F12 triggers stop and Ctrl+Alt+F11 toggles pause."""
+        """Controlled test verifying Ctrl+Alt+F12 triggers stop and Ctrl+Alt+F8 toggles pause."""
         import time
         from unittest.mock import patch
 
@@ -409,3 +409,62 @@ class TestStrictExcelFocusGuard:
         fg.clear_active_workbook()
         with patch.object(fg, "get_active_window_title", return_value="AutoExcel_Test - Google Chrome"):
             assert fg.is_excel_online_focused() is False
+
+    def test_pause_resume_shortcut_is_ctrl_alt_f8(self):
+        """Pause/Resume shortcut is configured as Ctrl+Alt+F8 (VK_F8=0x77); Emergency Stop remains F12."""
+        from config import EMERGENCY_STOP_KEY, PAUSE_RESUME_KEY
+        from safety.controller import _VK_F8
+
+        assert PAUSE_RESUME_KEY == "ctrl+alt+f8"
+        assert EMERGENCY_STOP_KEY == "ctrl+alt+f12"
+        assert _VK_F8 == 0x77
+        assert PauseController().hotkey == "ctrl+alt+f8"
+        assert EmergencyStop().hotkey == "ctrl+alt+f12"
+
+    def test_pause_hotkey_toggles_agent_and_cannot_restart_stopped_task(self):
+        """Ctrl+Alt+F8 pauses active task, resumes paused task, and cannot restart a stopped task."""
+        import threading
+        from core.task_manager import TaskManager
+        from core.events import EventBus
+        from core.agent import Agent, AgentStatus
+
+        manager = TaskManager()
+        bus = EventBus()
+        agent = Agent(task_manager=manager, event_bus=bus, provider_name="kilo")
+        gate = threading.Event()
+
+        def mock_observe():
+            return {"image_path": "test.png", "analysis": {}}
+
+        def mock_plan(instruction, observation):
+            gate.wait(timeout=5.0)
+            return {"action": None, "complete": True}
+
+        agent._observe = mock_observe
+        agent._plan = mock_plan
+        agent._get_brain = lambda: type("B", (), {"provider": object(), "plan_next_action": mock_plan})()
+
+        pc = PauseController()
+        pc.register_callback(lambda paused: agent.pause() if paused else agent.resume())
+
+        assert agent.start("Hotkey test")
+        assert agent.status == AgentStatus.RUNNING
+
+        # 1. Pause active task
+        pc.toggle()
+        assert agent.status == AgentStatus.PAUSED
+
+        # 2. Resume paused task
+        pc.toggle()
+        assert agent.status == AgentStatus.RUNNING
+
+        # 3. Stop task (Emergency Stop)
+        agent.stop()
+        gate.set()
+        agent._thread.join(timeout=2.0)
+        assert agent.status == AgentStatus.STOPPED
+
+        # 4. Toggle pause/resume must NOT restart stopped task
+        pc.toggle()
+        pc.toggle()
+        assert agent.status == AgentStatus.STOPPED

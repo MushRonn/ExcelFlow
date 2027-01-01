@@ -390,7 +390,7 @@ def main() -> None:
     # Set API keys in environment if provided via settings
     # (They should already be set via .env or environment variables)
 
-    # Start passive global hotkey listeners (Ctrl+Alt+F12 / Ctrl+Alt+F11)
+    # Start passive global hotkey listeners (Ctrl+Alt+F12 / Ctrl+Alt+F8)
     input_gate.emergency_stop.start_listener()
     input_gate.pause_controller.start_listener()
 
@@ -408,7 +408,7 @@ def main() -> None:
     app.aboutToQuit.connect(_on_about_to_quit)
 
     print("AutoExcel started successfully.")
-    print("Safety: Ctrl+Alt+F12 = Emergency Stop, Ctrl+Alt+F11 = Pause/Resume")
+    print("Safety: Ctrl+Alt+F12 = Emergency Stop, Ctrl+Alt+F8 = Pause/Resume")
     print("Window: AutoExcel remains visible during all automation. Chrome may become")
     print("        the foreground window for input, but AutoExcel stays open.")
 

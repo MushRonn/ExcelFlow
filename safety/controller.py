@@ -1,6 +1,6 @@
 """Pause/resume mechanism for AutoExcel.
 
-Triggered by Ctrl+Alt+F11 hotkey.
+Triggered by Ctrl+Alt+F8 hotkey.
 """
 
 from __future__ import annotations
@@ -12,28 +12,28 @@ import time
 from typing import Callable, Optional
 
 
-# Win32 virtual-key codes for Ctrl+Alt+F11
+# Win32 virtual-key codes for Ctrl+Alt+F8
 _VK_CONTROL = 0x11
 _VK_MENU = 0x12
-_VK_F11 = 0x7A
+_VK_F8 = 0x77
 
 
 def _is_pause_hotkey_pressed() -> bool:
-    """Return True if Ctrl+Alt+F11 is currently held down on Windows."""
+    """Return True if Ctrl+Alt+F8 is currently held down on Windows."""
     if sys.platform != "win32":
         return False
     user32 = ctypes.windll.user32
     return bool(
         (user32.GetAsyncKeyState(_VK_CONTROL) & 0x8000)
         and (user32.GetAsyncKeyState(_VK_MENU) & 0x8000)
-        and (user32.GetAsyncKeyState(_VK_F11) & 0x8000)
+        and (user32.GetAsyncKeyState(_VK_F8) & 0x8000)
     )
 
 
 class PauseController:
     """Controls pause/resume state for the automation engine."""
 
-    def __init__(self, hotkey: str = "ctrl+alt+f11") -> None:
+    def __init__(self, hotkey: str = "ctrl+alt+f8") -> None:
         self.hotkey = hotkey
         self._paused = False
         self._lock = threading.Lock()
@@ -77,7 +77,7 @@ class PauseController:
         self._callbacks.append(callback)
 
     def start_listener(self) -> None:
-        """Start listening passively for the pause/resume hotkey (Ctrl+Alt+F11)."""
+        """Start listening passively for the pause/resume hotkey (Ctrl+Alt+F8)."""
         with self._lock:
             if self._running:
                 return
@@ -99,7 +99,7 @@ class PauseController:
             thread.join(timeout=1.0)
 
     def _listen(self) -> None:
-        """Passively poll for Ctrl+Alt+F11 with edge detection."""
+        """Passively poll for Ctrl+Alt+F8 with edge detection."""
         was_pressed = False
         while self._running:
             try:

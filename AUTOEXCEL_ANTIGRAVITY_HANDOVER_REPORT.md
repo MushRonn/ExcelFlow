@@ -425,7 +425,7 @@ Add `pytest.ini` (`testpaths = tests`) so running `pytest` from the repository r
 
 ## 4. Stage 3 Status
 
-- **Paused awaiting user confirmation** to perform supervised physical `Ctrl+Alt+F12` (Emergency Stop) and `Ctrl+Alt+F11` (Pause/Resume) testing.
+- **Paused awaiting user confirmation** to perform supervised physical `Ctrl+Alt+F12` (Emergency Stop) and `Ctrl+Alt+F8` (Pause/Resume) testing.
 
 ## 5. Files Modified in Phase 4 (Stages 1 & 2, Uncommitted)
 
@@ -435,3 +435,23 @@ Add `pytest.ini` (`testpaths = tests`) so running `pytest` from the repository r
 - `tests/test_safety.py`
 - `tests/test_vision.py`
 - `AUTOEXCEL_ANTIGRAVITY_HANDOVER_REPORT.md`
+
+---
+
+# Pre-Stage 3 Hotkey Change — Pause/Resume Updated to `Ctrl+Alt+F8`
+
+**Date:** 2027-01-01  
+**Full Test Suite (`C:\Python315\python.exe -m pytest -q --tb=short`):** **295 passed, 0 failed, 0 skipped, 0 warnings in 20.04s** (+2 new tests)
+
+- **Pause/Resume:** Changed from `Ctrl+Alt+F11` (`_VK_F11 = 0x7A`) to **`Ctrl+Alt+F8` (`_VK_F8 = 0x77`)**.
+- **Emergency Stop:** Remains **`Ctrl+Alt+F12` (`_VK_F12 = 0x7B`)**.
+- **Files updated:**
+  - `config.py` (`PAUSE_RESUME_KEY = "ctrl+alt+f8"`)
+  - `safety/controller.py` (`_VK_F8 = 0x77`, default `hotkey="ctrl+alt+f8"`, comments/docstrings)
+  - `interface/settings_panel.py` (checkbox label)
+  - `main.py` (listener comment & startup print)
+  - `README.md` (shortcut docs)
+  - `tests/test_safety.py` (`test_pause_resume_shortcut_is_ctrl_alt_f8`, `test_pause_hotkey_toggles_agent_and_cannot_restart_stopped_task`)
+- Preserved passive Win32 `GetAsyncKeyState` polling, edge detection, thread safety, and clean shutdown behavior.
+- Verified: `Ctrl+Alt+F8` pauses active task, resumes paused task, and cannot restart a `STOPPED` task; `Ctrl+Alt+F12` still triggers Emergency Stop.
+- **Ready for Stage 3 supervised physical hotkey testing.**

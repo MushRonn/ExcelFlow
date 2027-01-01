@@ -125,7 +125,7 @@ class SettingsPanel(QWidget):
         self.emergency_stop_cb.setChecked(True)
         safety_layout.addWidget(self.emergency_stop_cb)
 
-        self.pause_resume_cb = QCheckBox("Enable pause/resume (Ctrl+Alt+F11)")
+        self.pause_resume_cb = QCheckBox("Enable pause/resume (Ctrl+Alt+F8)")
         self.pause_resume_cb.setChecked(True)
         safety_layout.addWidget(self.pause_resume_cb)
 
