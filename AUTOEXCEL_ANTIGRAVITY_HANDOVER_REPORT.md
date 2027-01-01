@@ -261,3 +261,111 @@ Add `pytest.ini` (`testpaths = tests`) so running `pytest` from the repository r
 1. Install Tesseract OCR on Windows and re-run live unmocked `analyze_screen()` on a screenshot.
 2. Add an optional `require_excel: bool` check in `FocusGuard` so typing into non-Excel Chrome tabs (e.g., Facebook) is blocked during Excel automation.
 3. Run the supervised live Chrome + Excel Online `AutoExcel_Test` workbook test with manual Microsoft login and physical `Ctrl+Alt+F12` / `Ctrl+Alt+F11` verification.
+
+---
+
+# Phase 3.1 — Strict Excel Focus Validation & OCR Readiness
+
+**Date:** 2027-01-01  
+**Full Test Suite (`C:\Python315\python.exe -m pytest -q --tb=short`):** **282 passed, 0 failed, 0 warnings in 19.59s** (+17 new regression tests)
+
+## 1. `FocusGuard` Hardening
+
+- Updated `safety/focus_guard.py`:
+  - Preserved `is_chrome_focused()` for general Chrome browser checks.
+  - Added `is_excel_online_focused()`: requires a Chrome window suffix AND that the title segment immediately preceding `"Google Chrome"` (`segments[-2]`) exactly matches a known Excel Online app label (`excel`, `microsoft excel`, `excel online`, `microsoft excel online`, `excel for the web`, `microsoft 365 excel`).
+  - Added `is_excel_desktop_focused()`: requires non-Chrome window whose trailing title segment (`segments[-1]`) matches a known Excel label.
+  - Added `is_excel_focused()` (union of Excel Online + Desktop Excel) failing closed on empty/unavailable/non-Excel titles.
+  - Added `require_excel: bool = False` to `verify_focus()` and `wait_for_focus()`.
+- Updated spreadsheet automation callers to enforce strict Excel focus instead of generic Chrome focus:
+  - `automation/actions.py` (`is_excel_focused()`)
+  - `automation/keyboard.py` (`is_excel_focused()`)
+  - `automation/mouse.py` (`is_excel_focused()`)
+  - `excel/navigation.py` (`wait_for_focus(require_excel=True, timeout=5.0)`)
+
+## 2. Live `FocusGuard` Verification
+
+- Read-only check against active Chrome window (`"MushRonn/ExcelFlow: ... Excel for the web ... - Google Chrome"`):
+  - `CHROME: True`, `EXCEL_ONLINE: False`, `EXCEL: False` — correctly rejected a non-Excel Chrome tab whose title even contained `"Excel for the web"`.
+
+## 3. Regression Tests Added (`tests/test_safety.py`, `TestStrictExcelFocusGuard`)
+
+- 5 legitimate Excel Online title cases allowed (`Book1.xlsx - Excel - Google Chrome`, `AutoExcel_Test - Excel - Google Chrome`, `Book1.xlsx - Microsoft Excel Online - Google Chrome`, `Payroll - Excel for the web - Google Chrome`, `Microsoft Excel - Google Chrome`).
+- 4 non-Excel Chrome tab cases rejected (`Facebook - Google Chrome`, `Google - Google Chrome`, `How to use excel - YouTube - Google Chrome`, `excel - Google Search - Google Chrome`).
+- 2 desktop Excel title cases allowed (`Book1.xlsx - Excel`, `AutoExcel_Test - Microsoft Excel`).
+- 4 unrelated/empty title cases fail closed (`Notepad`, `Visual Studio Code`, `""`, `"   "`).
+- Controlled verification that `KeyboardController.type_text()` and `MouseController.click()` raise `RuntimeError("Excel is not focused")` and do not invoke `pyautogui` when Facebook is focused.
+- Controlled edge-trigger test confirming `Ctrl+Alt+F12` triggers `EmergencyStop` once and `Ctrl+Alt+F11` toggles `PauseController` (`[True, False]`).
+
+## 4. Tesseract OCR Installation Status
+
+- **Still NOT installed** on `PATH`, `C:\Program Files\Tesseract-OCR\`, `C:\Program Files (x86)\Tesseract-OCR\`, or `%LOCALAPPDATA%\Programs\Tesseract-OCR\`.
+- No mocks were substituted for live OCR validation.
+- **Exact installation command (run in elevated/user PowerShell):**
+  ```powershell
+  winget install --id UB-Mannheim.TesseractOCR -e
+  ```
+- After installation, verify `tesseract --version` and re-run unmocked `analyze_screen()` on `C:\Users\MushRon\OneDrive\Desktop\ExcelFlow\logs\screenshots\phase3_live_check.png`.
+
+## 5. Remaining Requirements for Live Excel Online Testing
+
+1. Install Tesseract OCR (`winget install --id UB-Mannheim.TesseractOCR -e`) and confirm live unmocked `analyze_screen()`.
+2. Perform supervised Chrome + manual Microsoft Excel Online sign-in on a dedicated synthetic workbook (`AutoExcel_Test`) with physical `Ctrl+Alt+F12` / `Ctrl+Alt+F11` verification.
+
+## 6. Files Modified in Phase 3.1 (Uncommitted)
+
+- `safety/focus_guard.py`
+- `automation/actions.py`
+- `automation/keyboard.py`
+- `automation/mouse.py`
+- `excel/navigation.py`
+- `tests/test_safety.py`
+- `AUTOEXCEL_ANTIGRAVITY_HANDOVER_REPORT.md`
+
+---
+
+# Phase 3.2 — Real Tesseract OCR Integration & Validation
+
+**Date:** 2027-01-01  
+**Full Test Suite (`C:\Python315\python.exe -m pytest -q --tb=short`):** **287 passed, 0 failed, 0 skipped, 0 warnings in 19.48s** (+5 new tests)
+
+## 1. Changes Implemented
+
+- `config.py`:
+  - Added `TESSERACT_CMD = os.getenv("TESSERACT_CMD", "")`, matching the existing environment-variable configuration convention.
+- `vision/ocr.py`:
+  - Added `find_tesseract_cmd(explicit_path: Optional[str] = None) -> Optional[str]` searching in order:
+    1. Explicit path argument or `config.TESSERACT_CMD`.
+    2. `shutil.which("tesseract")` on system `PATH`.
+    3. `C:\Program Files\Tesseract-OCR\tesseract.exe` and `C:\Program Files (x86)\Tesseract-OCR\tesseract.exe`.
+    4. `%LOCALAPPDATA%\Programs\Tesseract-OCR\tesseract.exe`.
+  - Updated `OCR.__init__()` to resolve `self.tesseract_cmd = find_tesseract_cmd(tesseract_cmd)` and set `pytesseract.pytesseract.tesseract_cmd` once when found.
+  - Added `_ensure_tesseract_available()` in `extract_text()` and `extract_text_with_boxes()` so missing Tesseract raises `pytesseract.TesseractNotFoundError` cleanly.
+- `tests/test_vision.py`:
+  - Added `TestTesseractDiscoveryAndFailures` (5 tests): explicit path precedence, `PATH` discovery, Windows install-dir fallback, returning `None` when absent, and raising `TesseractNotFoundError` from both `extract_text()` and `extract_text_with_boxes()`.
+
+## 2. Live, Unmocked Screenshot + OCR Test Evidence
+
+- **Executable verified:** `C:\Program Files\Tesseract-OCR\tesseract.exe` (`tesseract v5.4.0.20240606`) — discovered automatically even though its directory is **not** on the current `PATH`.
+- **Screenshot captured:** `C:\Users\MushRon\OneDrive\Desktop\ExcelFlow\logs\screenshots\phase32_live_ocr.png`
+- **Live `analyze_screen()` output (unmocked):**
+  - `DISCOVERED_TESSERACT`: `C:\Program Files\Tesseract-OCR\tesseract.exe`
+  - `OCR_LEN`: `5675` characters
+  - `UI_ELEMENTS_COUNT`: `173`
+  - `EXCEL_DETECTED`: `True` (false positive — see limitation below)
+  - `RIBBON`: `True` (false positive — see limitation below)
+  - `FORMULA_BAR`: `False`
+  - `CELL_GRID`: `True` (false positive — see limitation below)
+  - Sample OCR text accurately read visible desktop text (e.g., `"The version is 5.4.0.20240606."`, `"Add Tesseract to your current PowerShell session"`).
+
+## 3. Remaining Limitations & Next Blockers
+
+1. **`ScreenAnalyzer` OCR heuristic false positives:** On a non-Excel screen containing words like `"excel"`, `"home"`, or `"data"`, `_detect_excel_online()`, `_detect_ribbon()`, and `_detect_cell_grid()` returned `True`. Live automation should always pair `ScreenAnalyzer` results with strict `FocusGuard.is_excel_focused()` checks (which are already enforced in `automation/actions.py`, `automation/keyboard.py`, and `automation/mouse.py`).
+2. **Supervised Chrome + Excel Online live workbook test:** Pending manual Microsoft sign-in and dedicated synthetic workbook (`AutoExcel_Test`) plus physical `Ctrl+Alt+F12` / `Ctrl+Alt+F11` verification.
+
+## 4. Files Modified in Phase 3.2 (Uncommitted)
+
+- `config.py`
+- `vision/ocr.py`
+- `tests/test_vision.py`
+- `AUTOEXCEL_ANTIGRAVITY_HANDOVER_REPORT.md`

@@ -33,6 +33,7 @@ CLICK_DELAY = 0.5  # seconds after click
 ACTION_TIMEOUT = 30  # seconds per action
 RETRY_LIMIT = 3
 SCREENSHOT_QUALITY = 80
+TESSERACT_CMD = os.getenv("TESSERACT_CMD", "")
 
 # Chrome settings
 CHROME_PROFILE_NAME = "AutoExcel"

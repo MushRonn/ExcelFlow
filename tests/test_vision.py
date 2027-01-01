@@ -111,3 +111,59 @@ class TestAnalyzeScreenFunction:
         assert result.formula_bar_visible is True
         assert result.cell_grid_visible is True
         assert result.selected_cell == "A1"
+
+
+class TestTesseractDiscoveryAndFailures:
+    """Tests for Tesseract executable discovery and missing-binary failure handling."""
+
+    def test_find_tesseract_prefers_explicit_path(self, tmp_path):
+        from unittest.mock import patch
+        from vision.ocr import find_tesseract_cmd
+
+        fake_exe = tmp_path / "tesseract.exe"
+        fake_exe.write_text("stub")
+
+        with patch("vision.ocr.shutil.which", return_value=None):
+            assert find_tesseract_cmd(str(fake_exe)) == str(fake_exe)
+
+    def test_find_tesseract_uses_path_when_available(self):
+        from unittest.mock import patch
+        from vision.ocr import find_tesseract_cmd
+
+        with patch("vision.ocr.TESSERACT_CMD", ""), \
+             patch("vision.ocr.shutil.which", return_value=r"C:\Custom\tesseract.exe"):
+            assert find_tesseract_cmd() == r"C:\Custom\tesseract.exe"
+
+    def test_find_tesseract_falls_back_to_windows_install_dir(self):
+        from unittest.mock import patch
+        from vision.ocr import find_tesseract_cmd
+
+        def fake_is_file(self):
+            return str(self) == r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+        with patch("vision.ocr.TESSERACT_CMD", ""), \
+             patch("vision.ocr.shutil.which", return_value=None), \
+             patch("vision.ocr.Path.is_file", fake_is_file):
+            assert find_tesseract_cmd() == r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+
+    def test_find_tesseract_returns_none_when_unavailable(self):
+        from unittest.mock import patch
+        from vision.ocr import find_tesseract_cmd
+
+        with patch("vision.ocr.TESSERACT_CMD", ""), \
+             patch("vision.ocr.shutil.which", return_value=None), \
+             patch("vision.ocr.Path.is_file", return_value=False):
+            assert find_tesseract_cmd() is None
+
+    def test_ocr_raises_clear_error_when_tesseract_missing(self):
+        from unittest.mock import patch
+        import pytesseract
+        from PIL import Image
+
+        with patch("vision.ocr.find_tesseract_cmd", return_value=None):
+            ocr = OCR()
+            assert ocr.tesseract_cmd is None
+            with pytest.raises(pytesseract.TesseractNotFoundError):
+                ocr.extract_text(Image.new("RGB", (10, 10)))
+            with pytest.raises(pytesseract.TesseractNotFoundError):
+                ocr.extract_text_with_boxes(Image.new("RGB", (10, 10)))
