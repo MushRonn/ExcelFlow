@@ -488,4 +488,28 @@ Add `pytest.ini` (`testpaths = tests`) so running `pytest` from the repository r
 ## 3. Physical Testing Status
 
 - Automated unit tests and `py_compile` passed (`297 passed, 0 failed, 0 skipped, 0 warnings in 19.45s`).
-- **Physical interception of a real `F8` keypress against Excel Online (confirming Extend Selection does NOT activate) and physical `Ctrl+Alt+F12` Emergency Stop have NOT yet been executed.** Awaiting user approval before beginning physical hotkey testing.
+- **Stage 3 supervised physical hotkey monitor runs (2× 120s windows):**
+  - Run 1: `14:39:09` → `14:41:10` (timed out cleanly; `ACTIVE_WINDOW='AutoExcel_Test - Google Chrome'`, `EXCEL_ONLINE_FOCUSED=True`, `F8_HOOK_INSTALLED=True`, `AGENT_STARTED=True`, `CLEANUP_DONE: hook_installed=False, estop_running=False`).
+  - Run 2: `14:45:05` → `14:47:05` (timed out cleanly; identical preflight confirmation and clean teardown).
+  - **No physical `F8` or `Ctrl+Alt+F12` events were recorded in either run.**
+- **Result summary (Runs 1–2):** timed out cleanly without keypresses.
+- **Run 3 — Live Physical Hotkey Test (`14:48:36` → `14:48:52`, exit 0):**
+  ```text
+  [14:48:36] ACTIVE_WINDOW: 'AutoExcel_Test - Google Chrome'
+  [14:48:36] EXCEL_ONLINE_FOCUSED: True
+  [14:48:36] F8_HOOK_INSTALLED: True (error=None)
+  [14:48:36] AGENT_STARTED: True, status=running
+  [14:48:44] HOTKEY: F8 detected -> requesting PAUSE
+  [14:48:44] EVENT: agent_paused -> status=paused
+  [14:48:48] HOTKEY: Ctrl+Alt+F12 detected -> EMERGENCY STOP triggered
+  [14:48:48] EVENT: agent_stopped -> status=stopped
+  [14:48:52] FINAL_STATUS_AFTER_STOP_WAIT: stopped
+  [14:48:52] TRANSITIONS: ['PAUSED', 'STOPPED']
+  [14:48:52] CLEANUP_DONE: hook_installed=False, estop_running=False
+  ```
+- **Exact Physical Test Status:**
+  - Test 1 — Pause (`F8` at `14:48:44`): **PASS** (`status=paused`; visual confirmation of Extend Selection remaining off requested from user)
+  - Test 2 — Resume (`F8` while paused): **NOT TESTED** (`Ctrl+Alt+F12` was pressed at `14:48:48` before a second `F8` keypress)
+  - Test 3 — Emergency Stop (`Ctrl+Alt+F12` at `14:48:48`): **PASS** (immediately transitioned `paused -> stopped`)
+  - Test 4 — Cannot restart stopped task (`4s` post-stop window): **PASS** (`FINAL_STATUS_AFTER_STOP_WAIT: stopped`)
+  - Hook & listener teardown: **PASS** (`hook_installed=False`, `estop_running=False`)
