@@ -26,8 +26,8 @@ class MouseController:
     def _check_safety(self) -> None:
         """Verify safety conditions before mouse input."""
         input_gate.check_and_raise()
-        if not focus_guard.is_chrome_focused():
-            raise RuntimeError("Chrome is not focused - cannot send mouse input")
+        if not focus_guard.is_excel_focused():
+            raise RuntimeError("Excel is not focused - cannot send mouse input")
 
     def move(self, x: int, y: int, duration: Optional[float] = None) -> None:
         """Move the mouse to the specified coordinates."""

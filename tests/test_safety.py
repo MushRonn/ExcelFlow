@@ -239,3 +239,120 @@ class TestPhase2SafetyRegressions:
         with patch.object(fg, "get_active_window_title", return_value="Excel - Google Chrome"):
             assert fg.is_chrome_focused() is True
             assert fg.verify_focus(require_chrome=True) is True
+
+
+class TestStrictExcelFocusGuard:
+    """Regression tests for Phase 3.1 strict Excel focus validation."""
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Book1.xlsx - Excel - Google Chrome",
+            "AutoExcel_Test - Excel - Google Chrome",
+            "Book1.xlsx - Microsoft Excel Online - Google Chrome",
+            "Payroll - Excel for the web - Google Chrome",
+            "Microsoft Excel - Google Chrome",
+        ],
+    )
+    def test_excel_online_titles_allowed(self, title):
+        from unittest.mock import patch
+
+        fg = FocusGuard()
+        with patch.object(fg, "get_active_window_title", return_value=title):
+            assert fg.is_chrome_focused() is True
+            assert fg.is_excel_online_focused() is True
+            assert fg.is_excel_focused() is True
+            assert fg.verify_focus(require_excel=True) is True
+
+    @pytest.mark.parametrize(
+        "title",
+        [
+            "Facebook - Google Chrome",
+            "Google - Google Chrome",
+            "How to use excel - YouTube - Google Chrome",
+            "excel - Google Search - Google Chrome",
+        ],
+    )
+    def test_non_excel_chrome_tabs_rejected(self, title):
+        from unittest.mock import patch
+
+        fg = FocusGuard()
+        with patch.object(fg, "get_active_window_title", return_value=title):
+            assert fg.is_chrome_focused() is True
+            assert fg.is_excel_online_focused() is False
+            assert fg.is_excel_focused() is False
+            assert fg.verify_focus(require_excel=True) is False
+
+    @pytest.mark.parametrize("title", ["Book1.xlsx - Excel", "AutoExcel_Test - Microsoft Excel"])
+    def test_desktop_excel_titles_allowed(self, title):
+        from unittest.mock import patch
+
+        fg = FocusGuard()
+        with patch.object(fg, "get_active_window_title", return_value=title):
+            assert fg.is_excel_online_focused() is False
+            assert fg.is_excel_desktop_focused() is True
+            assert fg.is_excel_focused() is True
+            assert fg.verify_focus(require_excel=True) is True
+
+    @pytest.mark.parametrize("title", ["Notepad", "Visual Studio Code", "", "   "])
+    def test_unrelated_or_empty_window_fails_closed(self, title):
+        from unittest.mock import patch
+
+        fg = FocusGuard()
+        with patch.object(fg, "get_active_window_title", return_value=title):
+            assert fg.is_chrome_focused() is False
+            assert fg.is_excel_online_focused() is False
+            assert fg.is_excel_desktop_focused() is False
+            assert fg.is_excel_focused() is False
+            assert fg.verify_focus(require_excel=True) is False
+
+    def test_keyboard_and_mouse_block_when_facebook_focused(self):
+        from unittest.mock import patch
+        from automation.keyboard import KeyboardController
+        from automation.mouse import MouseController
+
+        kb = KeyboardController()
+        mouse = MouseController()
+
+        with patch("automation.keyboard.focus_guard.get_active_window_title", return_value="Facebook - Google Chrome"), \
+             patch("automation.keyboard.input_gate.check_and_raise"), \
+             patch("automation.keyboard.pyautogui.write") as mock_write:
+            with pytest.raises(RuntimeError, match="Excel is not focused"):
+                kb.type_text("secret")
+            mock_write.assert_not_called()
+
+        with patch("automation.mouse.focus_guard.get_active_window_title", return_value="Facebook - Google Chrome"), \
+             patch("automation.mouse.input_gate.check_and_raise"), \
+             patch("automation.mouse.pyautogui.click") as mock_click:
+            with pytest.raises(RuntimeError, match="Excel is not focused"):
+                mouse.click(100, 100)
+            mock_click.assert_not_called()
+
+    def test_hotkey_listener_edge_triggers_stop_and_pause(self):
+        """Controlled test verifying Ctrl+Alt+F12 triggers stop and Ctrl+Alt+F11 toggles pause."""
+        import time
+        from unittest.mock import patch
+
+        # Emergency stop: false -> true -> true (only triggers once)
+        estop = EmergencyStop()
+        triggers = []
+        estop.register_callback(lambda: triggers.append(True))
+        seq = iter([False, True, True, False])
+        with patch("safety.emergency_stop._is_hotkey_pressed", side_effect=lambda _: next(seq, False)):
+            estop.start_listener()
+            time.sleep(0.25)
+            estop.stop_listener()
+        assert estop.is_stopped() is True
+        assert len(triggers) == 1
+
+        # Pause/Resume: false -> true -> false -> true (toggles twice: pause then resume)
+        pc = PauseController()
+        states = []
+        pc.register_callback(lambda p: states.append(p))
+        pseq = iter([False, True, False, True, False])
+        with patch("safety.controller._is_pause_hotkey_pressed", side_effect=lambda: next(pseq, False)):
+            pc.start_listener()
+            time.sleep(0.35)
+            pc.stop_listener()
+        assert states == [True, False]
+        assert pc.is_paused() is False

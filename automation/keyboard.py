@@ -26,8 +26,8 @@ class KeyboardController:
     def _check_safety(self) -> None:
         """Verify safety conditions before keyboard input."""
         input_gate.check_and_raise()
-        if not focus_guard.is_chrome_focused():
-            raise RuntimeError("Chrome is not focused - cannot send keyboard input")
+        if not focus_guard.is_excel_focused():
+            raise RuntimeError("Excel is not focused - cannot send keyboard input")
 
     def type_text(self, text: str, speed: Optional[float] = None) -> None:
         """Type text character by character with configurable speed."""

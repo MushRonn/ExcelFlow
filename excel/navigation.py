@@ -33,7 +33,7 @@ class ExcelNavigator:
     def switch_to_worksheet(self, sheet_name: str) -> None:
         """Switch to a worksheet by name."""
         # Click on the worksheet tab at the bottom
-        focus_guard.wait_for_focus(require_chrome=True, timeout=5.0)
+        focus_guard.wait_for_focus(require_excel=True, timeout=5.0)
         self.controller.press_escape()  # Exit any editing mode
 
     def create_worksheet(self, name: str) -> None:

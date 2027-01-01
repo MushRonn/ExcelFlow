@@ -49,10 +49,10 @@ class ActionExecutor:
                 # Check safety before each attempt
                 input_gate.check_and_raise()
 
-                # Verify Chrome focus for input actions
+                # Verify strict Excel focus for spreadsheet input actions
                 if action_type in ("click_cell", "select_range", "enter_text", "enter_number", "enter_formula"):
-                    if not focus_guard.is_chrome_focused():
-                        raise RuntimeError("Chrome window is not focused")
+                    if not focus_guard.is_excel_focused():
+                        raise RuntimeError("Excel window is not focused")
 
                 # Execute based on type
                 if action_type == "click_cell":
