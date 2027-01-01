@@ -49,8 +49,17 @@ class ActionExecutor:
                 # Check safety before each attempt
                 input_gate.check_and_raise()
 
-                # Verify strict Excel focus for spreadsheet input actions
-                if action_type in ("click_cell", "select_range", "enter_text", "enter_number", "enter_formula"):
+                # Verify strict Excel focus for all input actions
+                if action_type in (
+                    "click_cell",
+                    "select_range",
+                    "enter_text",
+                    "enter_number",
+                    "enter_formula",
+                    "press_key",
+                    "hotkey",
+                    "scroll",
+                ):
                     if not focus_guard.is_excel_focused():
                         raise RuntimeError("Excel window is not focused")
 

@@ -356,3 +356,27 @@ class TestStrictExcelFocusGuard:
             pc.stop_listener()
         assert states == [True, False]
         assert pc.is_paused() is False
+
+    @pytest.mark.parametrize("action_type", ["press_key", "hotkey", "scroll"])
+    def test_action_executor_blocks_all_input_actions_without_excel_focus(self, action_type):
+        from unittest.mock import patch
+        from automation.actions import ActionExecutor
+
+        executor = ActionExecutor()
+        with patch("automation.actions.input_gate.check_and_raise"), \
+             patch("automation.actions.focus_guard.is_excel_focused", return_value=False):
+            result = executor.execute({"type": action_type, "value": "enter", "max_retries": 0})
+
+        assert not result.success
+        assert "Excel window is not focused" in (result.error or "")
+
+    def test_resume_after_emergency_stop_does_not_restart_agent(self):
+        from core.task_manager import TaskManager
+        from core.events import EventBus
+        from core.agent import Agent, AgentStatus
+
+        agent = Agent(task_manager=TaskManager(), event_bus=EventBus())
+        agent.stop()
+        assert agent.status == AgentStatus.STOPPED
+        agent.resume()
+        assert agent.status == AgentStatus.STOPPED
