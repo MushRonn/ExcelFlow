@@ -542,6 +542,18 @@ During the supervised `AutoExcel_Test` Pause/Resume run:
 - **`tests/test_task_lifecycle.py`:** Added `test_pause_mid_iteration_waits_instead_of_failing_task`.
 - Also hardened `safety/controller.py` earlier with a lock-protected `_pending_toggles` counter (preventing coalesced toggles), stale `_f8_held` recovery (`>= 0.75s` quiet gap if a `WM_KEYUP` is ever missed), and optional `set_event_logger()`.
 
-## 3. Next Step
+## 3. Live End-to-End Verification Result — PASS (`14:57:15` → `14:57:42`)
 
-Ask user to clear `A1:B1` (`Product` / `Quantity` written before the mid-action pause) and re-run `stage3_live_pause_resume_excel.py` to complete the full `A1:B5` (`Total = 45`) Pause/Resume verification.
+Re-ran `stage3_live_pause_resume_excel.py` on `AutoExcel_Test` with the `core/agent.py` fix in place (visible OS-level input only, zero bypasses):
+- Section 1 entered (`A1:B2`: `Product/Quantity`, `Apple/10`), held cleanly at checkpoint (`14:57:19`).
+- **Physical `F8` #1 (`14:57:32`):** `RAW F8 DOWN (0x100, flags=0x0)` + `RAW F8 UP (0x101, flags=0x80, suppressed=True)` → `agent_paused -> status=paused` (**zero Excel input while paused**).
+- **Physical `F8` #2 (`14:57:35`):** `RAW F8 DOWN (0x100, flags=0x0)` + `RAW F8 UP (0x101, flags=0x80, suppressed=True)` → `agent_resumed -> status=running`.
+- Section 2 entered (`A3:B5`: `Banana/20`, `Orange/15`, `Total/=SUM(B2:B4)`), completed cleanly (`FINAL_AGENT_STATUS: completed`, `TRANSITIONS: ['PAUSED', 'RESUMED', 'COMPLETED']`).
+- **Post-completion `F8` (`14:57:40`):** `RAW F8 DOWN passed through (should_capture=False)` and `RAW F8 UP (suppressed=False)` — confirmed normal pass-through when task is no longer running/paused!
+- **OCR readback (`stage3_final_grid.png`, 2× Lanczos + `--psm 6`):**
+  `1 Product Quantity` / `2 Apple 10` / `3 Banana 20` / `4 Orange 15` / `5 Total 45`
+- **Cleanup:** `CLEANUP_DONE: hook_installed=False, estop_running=False`
+- **Evidence screenshots:**
+  - `C:\Users\MushRon\OneDrive\Desktop\ExcelFlow\logs\screenshots\stage3_final_grid.png`
+  - `C:\Users\MushRon\OneDrive\Desktop\ExcelFlow\logs\screenshots\stage3_final_full.png`
+- **Full pytest suite:** **300 passed, 0 failed, 0 skipped, 0 warnings in 19.08s**.
