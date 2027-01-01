@@ -40,6 +40,7 @@ class ActionResult:
     screenshot_before: Optional[str] = None
     screenshot_after: Optional[str] = None
     error: Optional[str] = None
+    retry_count: int = 0
     timestamp: float = field(default_factory=time.time)
 
 
@@ -124,12 +125,19 @@ class Agent:
     def _validate_start(self, instruction: str) -> None:
         """Validate that the agent can start a new task.
 
-        Raises ValueError if validation fails.
+        Raises ValueError if validation fails. Caller should hold self._lock
+        when checking status.
         """
         if not instruction or not instruction.strip():
             raise ValueError("Task instruction cannot be empty")
 
-        if self.status == AgentStatus.RUNNING:
+        if self.status in (
+            AgentStatus.STARTING,
+            AgentStatus.RUNNING,
+            AgentStatus.PAUSING,
+            AgentStatus.RESUMING,
+            AgentStatus.STOPPING,
+        ):
             raise ValueError("Agent is already running")
 
         if self.status == AgentStatus.PAUSED:
@@ -196,32 +204,35 @@ class Agent:
         On failure, the agent transitions to FAILED state and emits an error event.
         """
         try:
-            self._validate_start(instruction)
+            with self._lock:
+                self._validate_start(instruction)
 
-            self._current_instruction = instruction.strip()
-            self._current_task_id = None
-            self._progress_stage = "Initializing"
-            self._progress_percent = 0.0
-            self.status = AgentStatus.STARTING
+                self._current_instruction = instruction.strip()
+                self._current_task_id = None
+                self._progress_stage = "Initializing"
+                self._progress_percent = 0.0
+                self.status = AgentStatus.STARTING
+                self._stop_event.clear()
+                self._pause_event.set()  # ensure not paused
+                worker = threading.Thread(target=self._run_loop, args=(instruction,), daemon=True)
+                self._thread = worker
+
             self.event_bus.emit(Event("agent_starting", {
                 "instruction": self._current_instruction,
             }))
 
-            self._stop_event.clear()
-            self._pause_event.set()  # ensure not paused
-            self._thread = threading.Thread(target=self._run_loop, args=(instruction,), daemon=True)
-            self._thread.start()
-
-            # Only promote to RUNNING if the worker has not already finished.
             with self._lock:
-                if self.status == AgentStatus.STARTING:
-                    self.status = AgentStatus.RUNNING
+                self.status = AgentStatus.RUNNING
+
             self.event_bus.emit(Event("agent_started", {
                 "instruction": self._current_instruction,
             }))
+
+            worker.start()
             return True
         except Exception as exc:  # noqa: BLE001
-            self.status = AgentStatus.FAILED
+            with self._lock:
+                self.status = AgentStatus.FAILED
             self.event_bus.emit(Event("agent_error", {
                 "error": str(exc),
                 "instruction": instruction,
@@ -234,13 +245,20 @@ class Agent:
         Transitions through PAUSING state. The worker thread will reach
         PAUSED state at its next safe stopping point.
         """
-        if self.status in (AgentStatus.IDLE, AgentStatus.STOPPED, AgentStatus.PAUSED):
-            return
+        with self._lock:
+            if self.status in (
+                AgentStatus.IDLE,
+                AgentStatus.STOPPED,
+                AgentStatus.PAUSED,
+            ):
+                return
+            self.status = AgentStatus.PAUSING
 
-        self.status = AgentStatus.PAUSING
         self.event_bus.emit(Event("agent_pausing", {}))
         self._pause_event.clear()
-        self.status = AgentStatus.PAUSED
+        with self._lock:
+            if self.status == AgentStatus.PAUSING:
+                self.status = AgentStatus.PAUSED
         self.event_bus.emit(Event("agent_paused", {}))
 
     def resume(self) -> None:
@@ -248,13 +266,16 @@ class Agent:
 
         Transitions through RESUMING state.
         """
-        if self.status != AgentStatus.PAUSED:
-            return
+        with self._lock:
+            if self.status != AgentStatus.PAUSED:
+                return
+            self.status = AgentStatus.RESUMING
 
-        self.status = AgentStatus.RESUMING
         self.event_bus.emit(Event("agent_resuming", {}))
         self._pause_event.set()
-        self.status = AgentStatus.RUNNING
+        with self._lock:
+            if self.status == AgentStatus.RESUMING:
+                self.status = AgentStatus.RUNNING
         self.event_bus.emit(Event("agent_resumed", {}))
 
     def stop(self) -> None:
@@ -264,14 +285,16 @@ class Agent:
         The worker thread will exit on its next loop iteration.
         Can be called from any state including IDLE.
         """
-        was_stopped = self.status in (AgentStatus.IDLE, AgentStatus.STOPPED)
+        with self._lock:
+            was_stopped = self.status in (AgentStatus.IDLE, AgentStatus.STOPPED)
+            self.status = AgentStatus.STOPPING
 
-        self.status = AgentStatus.STOPPING
         self.event_bus.emit(Event("agent_stopping", {}))
 
         self._stop_event.set()
         self._pause_event.set()  # unblock if paused
-        self.status = AgentStatus.STOPPED
+        with self._lock:
+            self.status = AgentStatus.STOPPED
         if not was_stopped:
             self.event_bus.emit(Event("agent_stopped", {}))
 
@@ -381,12 +404,14 @@ class Agent:
                 input_gate.check_and_raise()
 
             if not self._stop_event.is_set():
-                self.status = AgentStatus.COMPLETED
+                with self._lock:
+                    self.status = AgentStatus.COMPLETED
                 self.task_manager.update_status(self._current_task_id, TaskStatus.COMPLETED)
                 self.set_progress("Completed", 100.0)
                 self.event_bus.emit(Event("task_completed", {"task_id": self._current_task_id}))
         except Exception as exc:  # noqa: BLE001
-            self.status = AgentStatus.FAILED
+            with self._lock:
+                self.status = AgentStatus.FAILED
             self.task_manager.update_status(self._current_task_id, TaskStatus.FAILED)
             self.event_bus.emit(Event("agent_error", {
                 "error": str(exc),
@@ -394,12 +419,14 @@ class Agent:
             }))
         finally:
             # Ensure we're not left in RUNNING state if the loop exits
-            if self.status not in (AgentStatus.STOPPED, AgentStatus.COMPLETED, AgentStatus.FAILED, AgentStatus.PAUSED):
-                self.status = AgentStatus.IDLE
+            with self._lock:
+                if self.status not in (AgentStatus.STOPPED, AgentStatus.COMPLETED, AgentStatus.FAILED, AgentStatus.PAUSED):
+                    self.status = AgentStatus.IDLE
 
     def _finalize_stopped(self) -> None:
         """Transition to STOPPED state after stop signal."""
-        self.status = AgentStatus.STOPPED
+        with self._lock:
+            self.status = AgentStatus.STOPPED
         self.task_manager.update_status(self._current_task_id, TaskStatus.CANCELLED)
         self.event_bus.emit(Event("agent_stopped", {}))
 

@@ -23,10 +23,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # failed: Access is denied." By creating QApplication first, Qt
 # initializes DPI awareness and preserves the default Per-Monitor V2
 # context without forcing a different awareness level.
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Qt, Signal
 from PySide6.QtWidgets import QApplication
 
-_app = QApplication(sys.argv)
+_app = QApplication.instance() or QApplication(sys.argv)
 
 from config import (
     ANTHROPIC_API_KEY,
@@ -178,6 +178,8 @@ def main() -> None:
         """Handle successful OAuth completion on the GUI thread."""
         nonlocal _oauth_in_progress
         _oauth_in_progress = False
+        if app.closingDown():
+            return
         if result.get("success"):
             window.log_message("Kilo OAuth connection established", "SUCCESS")
             window.settings_panel.set_settings({
@@ -197,14 +199,20 @@ def main() -> None:
         """Handle OAuth error on the GUI thread."""
         nonlocal _oauth_in_progress
         _oauth_in_progress = False
+        if app.closingDown():
+            return
         window.log_message(f"Kilo OAuth connection failed: {error}", "ERROR")
         window.settings_panel.set_settings({
             "provider": "kilo",
             "kilo_connected": False,
         })
 
-    kilo_oauth_signals.oauth_completed.connect(_on_kilo_oauth_completed)
-    kilo_oauth_signals.oauth_error.connect(_on_kilo_oauth_error)
+    kilo_oauth_signals.oauth_completed.connect(
+        _on_kilo_oauth_completed, Qt.ConnectionType.QueuedConnection
+    )
+    kilo_oauth_signals.oauth_error.connect(
+        _on_kilo_oauth_error, Qt.ConnectionType.QueuedConnection
+    )
 
     # Connect agent events to task signals (marshaled to GUI thread via queued connection)
     def _on_agent_starting(event):
@@ -272,6 +280,7 @@ def main() -> None:
     task_signals.agent_pausing.connect(window.set_pausing)
     task_signals.agent_paused.connect(window.set_paused)
     task_signals.agent_resuming.connect(window.set_resuming)
+    task_signals.agent_resumed.connect(window.set_running)
     task_signals.agent_stopping.connect(window.set_stopping)
     task_signals.agent_stopped.connect(window.set_stopped)
     task_signals.agent_completed.connect(lambda _: window.set_completed())
@@ -365,6 +374,15 @@ def main() -> None:
 
     # Set API keys in environment if provided via settings
     # (They should already be set via .env or environment variables)
+
+    def _on_about_to_quit():
+        """Clean up active OAuth listener and agent on application shutdown."""
+        provider = agent.get_provider()
+        if hasattr(provider, "oauth_client") and hasattr(provider.oauth_client, "_shutdown_server"):
+            provider.oauth_client._shutdown_server()
+        agent.stop()
+
+    app.aboutToQuit.connect(_on_about_to_quit)
 
     print("AutoExcel started successfully.")
     print("Safety: Ctrl+Alt+F12 = Emergency Stop, Ctrl+Alt+F11 = Pause/Resume")

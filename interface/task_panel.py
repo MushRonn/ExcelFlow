@@ -106,9 +106,11 @@ class TaskPanel(QWidget):
     def _set_running_state(self) -> None:
         self.start_button.setEnabled(False)
         self.pause_button.setEnabled(True)
+        self.pause_button.setText("Pause")
         self.stop_button.setEnabled(True)
         self.status_label.setText("Running...")
         self.status_label.setStyleSheet("color: #4fc3f7; font-weight: bold;")
+        self.progress.setRange(0, 100)
 
     def set_starting(self) -> None:
         """Set UI to STARTING state."""

@@ -116,10 +116,11 @@ class TestKiloOAuthClient:
     """Tests for KiloOAuthClient."""
 
     def test_client_creation_no_creds(self):
-        client = KiloOAuthClient()
-        assert not client.is_authenticated()
-        assert client.get_access_token() is None
-        assert client.get_connection_status() == "Disconnected"
+        with patch("safety.kilo_oauth.credential_store.read_credentials", return_value=None):
+            client = KiloOAuthClient()
+            assert not client.is_authenticated()
+            assert client.get_access_token() is None
+            assert client.get_connection_status() == "Disconnected"
 
     def test_client_with_client_id(self):
         client = KiloOAuthClient(client_id="test-client-id")

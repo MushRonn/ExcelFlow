@@ -95,16 +95,21 @@ class KiloTokenData:
 
     def is_expired(self, margin_seconds: float = 30.0) -> bool:
         """Check if the access token is expired (with margin)."""
+        import math
+
         if not self.access_token:
             return True
-        try:
-            elapsed = time.time() - float(self.obtained_at)
-        except (TypeError, ValueError):
+        if isinstance(self.obtained_at, bool) or isinstance(self.expires_in, bool):
             return True
         try:
-            return elapsed >= (self.expires_in - margin_seconds)
+            obtained_at = float(self.obtained_at)
+            expires_in = float(self.expires_in)
         except (TypeError, ValueError):
             return True
+        if not math.isfinite(obtained_at) or not math.isfinite(expires_in):
+            return True
+        elapsed = time.time() - obtained_at
+        return elapsed >= (expires_in - margin_seconds)
 
     def has_refresh_token(self) -> bool:
         return bool(self.refresh_token)
@@ -354,9 +359,11 @@ class KiloOAuthClient:
         sock.close()
         return port
 
-    def _create_bound_server(self, port: int) -> HTTPServer:
+    def _create_bound_server(self, port: int = 0) -> HTTPServer:
         """Create an HTTPServer bound to the given port without starting it.
 
+        When port is 0, the OS atomically assigns and binds a free ephemeral
+        port in a single operation, avoiding any TOCTOU port race.
         Sets allow_reuse_address so the port can be rebound quickly after
         a previous server on the same port has been shut down.
         """
@@ -402,34 +409,38 @@ class KiloOAuthClient:
         if not self.client_id:
             self.register_client()
 
-        # Find a free ephemeral port and bind the listener immediately,
-        # before generating the authorization URL.  This closes the race
-        # window where another process could claim the port.
-        port = self._find_free_port()
-        self._server = self._create_bound_server(port)
-        self.redirect_uri = f"http://127.0.0.1:{port}/callback"
+        # Atomically bind the listener to a free ephemeral port (port 0)
+        # before generating the authorization URL, keeping the socket bound
+        # continuously until wait_for_callback() finishes or cleans up.
+        self._server = self._create_bound_server(0)
+        try:
+            port = self._server.server_address[1]
+            self.redirect_uri = f"http://127.0.0.1:{port}/callback"
 
-        code_verifier = generate_code_verifier()
-        code_challenge = generate_code_challenge(code_verifier)
-        state = generate_state()
+            code_verifier = generate_code_verifier()
+            code_challenge = generate_code_challenge(code_verifier)
+            state = generate_state()
 
-        # Store the verifier and state for callback validation
-        self._pending_verifier = code_verifier
-        self._pending_state = state
+            # Store the verifier and state for callback validation
+            self._pending_verifier = code_verifier
+            self._pending_state = state
 
-        params = {
-            "response_type": "code",
-            "client_id": self.client_id,
-            "redirect_uri": self.redirect_uri,
-            "scope": self.scopes,
-            "resource": self.resource,
-            "code_challenge": code_challenge,
-            "code_challenge_method": "S256",
-            "state": state,
-        }
+            params = {
+                "response_type": "code",
+                "client_id": self.client_id,
+                "redirect_uri": self.redirect_uri,
+                "scope": self.scopes,
+                "resource": self.resource,
+                "code_challenge": code_challenge,
+                "code_challenge_method": "S256",
+                "state": state,
+            }
 
-        auth_url = f"{KILO_AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
-        return auth_url, state
+            auth_url = f"{KILO_AUTHORIZATION_ENDPOINT}?{urlencode(params)}"
+            return auth_url, state
+        except Exception:
+            self._shutdown_server()
+            raise
 
     def wait_for_callback(self, expected_state: str, timeout_seconds: int = 300) -> str:
         """Wait for the OAuth callback on the loopback listener.

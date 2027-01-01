@@ -70,6 +70,7 @@ class MainWindow(QMainWindow):
     def _setup_signals(self) -> None:
         self.task_panel.start_requested.connect(self._on_task_start)
         self.task_panel.pause_requested.connect(self._on_task_pause)
+        self.task_panel.resume_requested.connect(self._on_task_resume)
         self.task_panel.stop_requested.connect(self._on_task_stop)
         self.settings_panel.settings_changed.connect(self._on_settings_changed)
 
@@ -92,6 +93,12 @@ class MainWindow(QMainWindow):
         self.log_panel.info("Pause requested")
         self.task_panel.set_pausing()
         self.status_bar.showMessage("Pausing...")
+
+    def _on_task_resume(self) -> None:
+        """Handle task resume request from the UI."""
+        self.log_panel.info("Resume requested")
+        self.task_panel.set_resuming()
+        self.status_bar.showMessage("Resuming...")
 
     def _on_task_stop(self) -> None:
         """Handle emergency stop request from the UI."""

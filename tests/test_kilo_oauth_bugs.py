@@ -153,6 +153,33 @@ class TestTokenAcquisitionTimePersistence:
         # We should handle this: obtained_at must be numeric
         # For now, verify the token object was created without crashing
         assert token is not None
+        assert token.is_expired()
+
+    @pytest.mark.parametrize("bad_ts", [None, True, False, "not-a-number", float("nan"), float("inf"), float("-inf")])
+    def test_invalid_obtained_at_requires_reauth(self, bad_ts):
+        """Invalid obtained_at values in from_dict() must mark token expired."""
+        data = {
+            "access_token": "access-123",
+            "refresh_token": None,
+            "expires_in": 600,
+            "scope": "kilo-gateway:inference",
+            "obtained_at": bad_ts,
+        }
+        token = KiloTokenData.from_dict(data)
+        assert token.obtained_at == 0.0
+        assert token.is_expired()
+
+    @pytest.mark.parametrize("bad_exp", [None, True, False, "bad", float("nan"), float("inf"), float("-inf")])
+    def test_invalid_expires_in_is_expired(self, bad_exp):
+        """Invalid expires_in values must be treated as expired."""
+        token = KiloTokenData(
+            access_token="access-123",
+            refresh_token=None,
+            expires_in=bad_exp,
+            scope="kilo-gateway:inference",
+            obtained_at=time.time(),
+        )
+        assert token.is_expired()
 
     def test_credential_store_save_includes_obtained_at(self):
         """CredentialStore.save_credentials accepts and stores obtained_at."""

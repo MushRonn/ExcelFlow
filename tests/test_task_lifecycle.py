@@ -40,7 +40,7 @@ from core.task_state import TaskStatus
 # Helper: mock the agent's internal methods to avoid real automation
 # ---------------------------------------------------------------------------
 
-def _mock_agent_execution(agent, plan_sequence=None, should_fail=False):
+def _mock_agent_execution(agent, plan_sequence=None, should_fail=False, block_event=None):
     """Mock _observe, _plan, _act, _verify for deterministic testing."""
     # Use Kilo provider to bypass API key validation
     agent._provider_name = "kilo"
@@ -50,6 +50,8 @@ def _mock_agent_execution(agent, plan_sequence=None, should_fail=False):
         return {"image_path": "test.png", "analysis": {}}
 
     def mock_plan(instruction, observation):
+        if block_event is not None:
+            block_event.wait(timeout=5.0)
         count = call_count[0]
         call_count[0] += 1
         if plan_sequence and count < len(plan_sequence):
@@ -173,12 +175,14 @@ class TestStartValidation:
         manager = TaskManager()
         bus = EventBus()
         agent = Agent(task_manager=manager, event_bus=bus)
-        _mock_agent_execution(agent)
+        gate = threading.Event()
+        _mock_agent_execution(agent, block_event=gate)
         agent.start("First task")
-        assert (agent.is_running() or agent.is_completed())
+        assert agent.is_running()
         success = agent.start("Second task")
         assert not success  # Cannot start while running
         assert agent.current_instruction == "First task"
+        gate.set()
         agent.stop()
 
     def test_start_when_paused(self):
@@ -511,10 +515,12 @@ class TestStartAfterCompletion:
 
         # Should be able to start a new task after failure
         agent2 = Agent(task_manager=manager, event_bus=bus)
-        _mock_agent_execution(agent2)
+        gate = threading.Event()
+        _mock_agent_execution(agent2, block_event=gate)
         success = agent2.start("Valid task")
         assert success
         assert agent2.is_running()
+        gate.set()
         agent2.stop()
 
 
@@ -528,10 +534,11 @@ class TestStateSynchronization:
         assert agent.status == AgentStatus.IDLE
         assert agent.is_idle()
 
-        _mock_agent_execution(agent)
+        gate = threading.Event()
+        _mock_agent_execution(agent, block_event=gate)
         agent.start("Test task")
         assert agent.status == AgentStatus.RUNNING
-        assert (agent.is_running() or agent.is_completed())
+        assert agent.is_running()
 
         agent.pause()
         assert agent.status == AgentStatus.PAUSED
@@ -539,8 +546,9 @@ class TestStateSynchronization:
 
         agent.resume()
         assert agent.status == AgentStatus.RUNNING
-        assert (agent.is_running() or agent.is_completed())
+        assert agent.is_running()
 
+        gate.set()
         agent.stop()
         assert agent.status == AgentStatus.STOPPED
         assert agent.is_stopped()
@@ -571,3 +579,64 @@ class TestStateSynchronization:
         assert agent.progress_percent == 100.0
         agent.set_progress("Test", -10.0)
         assert agent.progress_percent == 0.0
+
+
+class TestStartupRaceAndTaskPanel:
+    """Tests for Agent.start() race conditions and TaskPanel pause/resume UI."""
+
+    def test_immediate_task_completion_not_overwritten_by_running(self):
+        """If worker finishes before start() promotes STARTING->RUNNING, status stays COMPLETED."""
+        manager = TaskManager()
+        bus = EventBus()
+        agent = Agent(task_manager=manager, event_bus=bus)
+        _mock_agent_execution(agent)
+
+        for _ in range(10):
+            agent.status = AgentStatus.IDLE
+            assert agent.start("Instant task")
+            agent._thread.join(timeout=2.0)
+            assert agent.status == AgentStatus.COMPLETED
+
+    def test_immediate_task_failure_not_overwritten_by_running(self):
+        """If worker fails immediately before start() promotes STARTING->RUNNING, status stays FAILED."""
+        manager = TaskManager()
+        bus = EventBus()
+        agent = Agent(task_manager=manager, event_bus=bus)
+        _mock_agent_execution(
+            agent,
+            plan_sequence=[{"action": {"type": "click"}, "complete": False}],
+            should_fail=True,
+        )
+
+        assert agent.start("Failing task")
+        agent._thread.join(timeout=2.0)
+        assert agent.status == AgentStatus.FAILED
+
+    def test_task_panel_pause_and_resume_signals(self, qtbot):
+        """TaskPanel pause button emits pause_requested when running and resume_requested when paused."""
+        from interface.task_panel import TaskPanel
+
+        panel = TaskPanel()
+        qtbot.addWidget(panel)
+
+        pauses = []
+        resumes = []
+        panel.pause_requested.connect(lambda: pauses.append(True))
+        panel.resume_requested.connect(lambda: resumes.append(True))
+
+        panel.set_running()
+        assert panel.pause_button.isEnabled()
+        assert panel.pause_button.text() == "Pause"
+        panel.pause_button.click()
+        assert len(pauses) == 1
+        assert len(resumes) == 0
+
+        panel.set_paused()
+        assert panel.pause_button.isEnabled()
+        assert panel.pause_button.text() == "Resume"
+        panel.pause_button.click()
+        assert len(resumes) == 1
+
+        # Resuming back to running restores Pause text
+        panel.set_running()
+        assert panel.pause_button.text() == "Pause"
