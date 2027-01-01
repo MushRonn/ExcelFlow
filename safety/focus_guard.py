@@ -40,6 +40,24 @@ class FocusGuard:
     def __init__(self, target_window_title: Optional[str] = None) -> None:
         self.target_window_title = target_window_title or "Chrome"
         self._user32 = ctypes.windll.user32
+        self._allowed_workbook_name: Optional[str] = None
+
+    def set_active_workbook(self, workbook_name: Optional[str]) -> None:
+        """Register an exact Excel Online workbook title for strict validation.
+
+        Microsoft's newer Excel Online (excel.cloud.microsoft) titles the Chrome
+        window '<WorkbookName> - Google Chrome' without an 'Excel' suffix.
+        Setting this allows ONLY that exact workbook tab title (case-insensitive)
+        while continuing to reject all other Chrome tabs.
+        """
+        if workbook_name and workbook_name.strip():
+            self._allowed_workbook_name = workbook_name.strip().lower()
+        else:
+            self._allowed_workbook_name = None
+
+    def clear_active_workbook(self) -> None:
+        """Clear any explicitly authorized workbook name."""
+        self._allowed_workbook_name = None
 
     def get_active_window_title(self) -> str:
         """Get the title of the currently active window."""
@@ -83,7 +101,15 @@ class FocusGuard:
         if not _CHROME_SUFFIX_RE.search(stripped):
             return False
         segments = _split_title_segments(stripped)
-        return len(segments) >= 2 and segments[-2] in _EXCEL_TITLE_SEGMENTS
+        if len(segments) >= 2 and segments[-2] in _EXCEL_TITLE_SEGMENTS:
+            return True
+        if (
+            self._allowed_workbook_name
+            and len(segments) == 2
+            and segments[0] == self._allowed_workbook_name
+        ):
+            return True
+        return False
 
     def is_excel_desktop_focused(self) -> bool:
         """Check strictly whether Microsoft Excel desktop app is active."""

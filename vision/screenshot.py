@@ -52,7 +52,12 @@ def capture_region(
     filepath = str(SCREENSHOTS_DIR / filename)
 
     with mss.mss() as sct:
-        monitor = {"left": left, "top": top, "right": right, "bottom": bottom}
+        monitor = {
+            "left": left,
+            "top": top,
+            "width": right - left,
+            "height": bottom - top,
+        }
         screenshot = sct.grab(monitor)
         img = Image.frombytes("RGB", screenshot.size, screenshot.rgb)
 

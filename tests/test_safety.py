@@ -380,3 +380,32 @@ class TestStrictExcelFocusGuard:
         assert agent.status == AgentStatus.STOPPED
         agent.resume()
         assert agent.status == AgentStatus.STOPPED
+
+    def test_explicit_workbook_name_allows_only_exact_excel_online_tab(self):
+        """excel.cloud.microsoft titles Chrome '<WorkbookName> - Google Chrome'."""
+        from unittest.mock import patch
+
+        fg = FocusGuard()
+        # Without explicit workbook name, rejected safely
+        with patch.object(fg, "get_active_window_title", return_value="AutoExcel_Test - Google Chrome"):
+            assert fg.is_excel_online_focused() is False
+
+        fg.set_active_workbook("AutoExcel_Test")
+        with patch.object(fg, "get_active_window_title", return_value="AutoExcel_Test - Google Chrome"):
+            assert fg.is_excel_online_focused() is True
+            assert fg.is_excel_focused() is True
+
+        # Unrelated tabs and other workbook names remain rejected
+        for other in (
+            "Facebook - Google Chrome",
+            "PersonalBudget - Google Chrome",
+            "AutoExcel_Test_Copy - Google Chrome",
+            "AutoExcel_Test - YouTube - Google Chrome",
+        ):
+            with patch.object(fg, "get_active_window_title", return_value=other):
+                assert fg.is_excel_online_focused() is False
+                assert fg.is_excel_focused() is False
+
+        fg.clear_active_workbook()
+        with patch.object(fg, "get_active_window_title", return_value="AutoExcel_Test - Google Chrome"):
+            assert fg.is_excel_online_focused() is False

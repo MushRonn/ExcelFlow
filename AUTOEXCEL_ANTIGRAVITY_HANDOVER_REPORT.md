@@ -369,3 +369,69 @@ Add `pytest.ini` (`testpaths = tests`) so running `pytest` from the repository r
 - `vision/ocr.py`
 - `tests/test_vision.py`
 - `AUTOEXCEL_ANTIGRAVITY_HANDOVER_REPORT.md`
+
+---
+
+# Phase 4 (Stages 1 & 2) — Supervised Excel Online Live Validation
+
+**Date:** 2027-01-01  
+**Workbook Used:** Dedicated synthetic workbook `AutoExcel_Test` (`excel.cloud.microsoft`)  
+**Full Test Suite (`C:\Python315\python.exe -m pytest -q --tb=short`):** **293 passed, 0 failed, 0 skipped, 0 warnings in 19.30s** (+6 new regression tests since Phase 3.2)
+
+## 1. Stage 1 — Preflight Hardening
+
+- Updated `automation/actions.py` so `press_key`, `hotkey`, and `scroll` also require `focus_guard.is_excel_focused()` at the `ActionExecutor` gate.
+- Confirmed zero occurrences of `showMinimized`, `SystemTray`, or `hide(` across the codebase.
+- Verified `Agent.resume()` strictly requires `AgentStatus.PAUSED`, so resuming after `EmergencyStop` (`STOPPED`) cannot accidentally restart a task.
+
+## 2. Real Bugs Discovered & Fixed During Live Validation
+
+1. **Newer Excel Online (`excel.cloud.microsoft`) omits `" - Excel"` from Chrome window titles (`safety/focus_guard.py`):**
+   - Live window title was `'AutoExcel_Test - Google Chrome'`, which our strict segment check rejected (`EXCEL_ONLINE_FOCUSED: False`) before any input was sent.
+   - Fix: Added `set_active_workbook(workbook_name)` / `clear_active_workbook()` allowing ONLY that exact `<WorkbookName> - Google Chrome` tab title (case-insensitive) while continuing to reject Facebook, Google, YouTube, other workbook names, and partial matches.
+   - Regression test added: `test_explicit_workbook_name_allows_only_exact_excel_online_tab` (`tests/test_safety.py`).
+
+2. **`capture_region()` passed `right`/`bottom` instead of `width`/`height` to `mss` (`vision/screenshot.py`):**
+   - `mss 10.2.0` raised `KeyError: 'width'` when capturing a specific monitor/region.
+   - Fix: Changed monitor dict to `{"left": left, "top": top, "width": right - left, "height": bottom - top}`.
+   - Regression test added: `test_capture_region_passes_width_and_height_to_mss` (`tests/test_vision.py`).
+
+## 3. Stage 2 — Live Excel Online Evidence
+
+- **FocusGuard live check on `'AutoExcel_Test - Google Chrome'`:**
+  - Without allowlist: `EXCEL_ONLINE_FOCUSED: False`
+  - With `set_active_workbook("AutoExcel_Test")`: `EXCEL_ONLINE_FOCUSED: True`, `EXCEL_FOCUSED: True`
+  - With `'Facebook - Google Chrome'` (patched check on same guard): `FACEBOOK_REJECTED: True`
+- **Multi-monitor discovery:**
+  - Monitor 0 (virtual combined): `left=-900, top=-168, width=2820, height=1440` (includes IDE on left portrait monitor)
+  - Monitor 1 (primary): `left=0, top=0, width=1920, height=1080` (Excel Online window)
+- **Live Excel Online OCR (`stage2_02_excel_only.png`):**
+  - `EXCEL_DETECTED: True`, `RIBBON: True`, `FORMULA_BAR: True`, `OCR_LEN: 380`
+- **Visible OS-level data & formula entry via `ActionExecutor` (zero bypasses, zero DOM/Graph/file APIs):**
+  - Clicked cell `A1` `(115, 318)`, used `Ctrl+Home`, `Tab`, `Enter`, `Down` to enter:
+    - `A1:B1` = `Item` | `Value`
+    - `A2:B2` = `Alpha` | `10`
+    - `A3:B3` = `Beta` | `25`
+    - `A4:B4` = `Total` | `=SUM(B2:B3)`
+  - Visually verified in `stage2_03_grid_crop.png` and `stage2_03_after_data.png`: **`B4` displays `35`**, status bar shows **`AutoExcel_Test  Saved`**, Name Box at **`B5`**.
+- **OCR limitation discovered on thin spreadsheet grids:**
+  - Default `pytesseract.image_to_string()` on `stage2_03_grid_crop.png` returned `''`.
+  - Diagnostic test with 2× Lanczos upscale + `--psm 6` read every row accurately: `'1 Item Value'`, `'2 Alpha 10'`, `'3 Beta 25'`, `'4 Total 35'`.
+- **Evidence screenshots saved:**
+  - `C:\Users\MushRon\OneDrive\Desktop\ExcelFlow\logs\screenshots\stage2_01_initial.png`
+  - `C:\Users\MushRon\OneDrive\Desktop\ExcelFlow\logs\screenshots\stage2_02_excel_only.png`
+  - `C:\Users\MushRon\OneDrive\Desktop\ExcelFlow\logs\screenshots\stage2_03_grid_crop.png`
+  - `C:\Users\MushRon\OneDrive\Desktop\ExcelFlow\logs\screenshots\stage2_03_after_data.png`
+
+## 4. Stage 3 Status
+
+- **Paused awaiting user confirmation** to perform supervised physical `Ctrl+Alt+F12` (Emergency Stop) and `Ctrl+Alt+F11` (Pause/Resume) testing.
+
+## 5. Files Modified in Phase 4 (Stages 1 & 2, Uncommitted)
+
+- `automation/actions.py`
+- `safety/focus_guard.py`
+- `vision/screenshot.py`
+- `tests/test_safety.py`
+- `tests/test_vision.py`
+- `AUTOEXCEL_ANTIGRAVITY_HANDOVER_REPORT.md`

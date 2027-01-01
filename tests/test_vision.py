@@ -167,3 +167,27 @@ class TestTesseractDiscoveryAndFailures:
                 ocr.extract_text(Image.new("RGB", (10, 10)))
             with pytest.raises(pytesseract.TesseractNotFoundError):
                 ocr.extract_text_with_boxes(Image.new("RGB", (10, 10)))
+
+    def test_capture_region_passes_width_and_height_to_mss(self, tmp_path):
+        """mss.grab() requires left/top/width/height rather than right/bottom."""
+        from unittest.mock import MagicMock, patch
+        from vision import screenshot
+
+        fake_shot = MagicMock()
+        fake_shot.size = (10, 10)
+        fake_shot.rgb = b"\x00" * (10 * 10 * 3)
+
+        fake_sct = MagicMock()
+        fake_sct.grab.return_value = fake_shot
+        fake_sct.__enter__.return_value = fake_sct
+
+        with patch("vision.screenshot.SCREENSHOTS_DIR", tmp_path), \
+             patch("vision.screenshot.mss.mss", return_value=fake_sct):
+            screenshot.capture_region(100, 50, 500, 250, save=False, filename="reg.png")
+
+        fake_sct.grab.assert_called_once_with({
+            "left": 100,
+            "top": 50,
+            "width": 400,
+            "height": 200,
+        })
