@@ -715,3 +715,45 @@ class TestStartupRaceAndTaskPanel:
 
         assert results.count(True) == 1
         assert results.count(False) == 4
+
+    def test_pause_mid_iteration_waits_instead_of_failing_task(self):
+        """Pressing F8 (Pause) during an iteration must NOT crash the task with 'Input is not allowed'."""
+        from safety.input_gate import input_gate
+
+        manager = TaskManager()
+        bus = EventBus()
+        agent = Agent(task_manager=manager, event_bus=bus)
+
+        step = [0]
+        def mock_plan(instruction, observation):
+            step[0] += 1
+            if step[0] == 1:
+                return {"action": {"type": "wait"}, "complete": False}
+            return {"action": None, "complete": True}
+
+        def mock_act(action):
+            # Simulate user pressing F8 mid-action
+            input_gate.pause_controller.pause()
+            agent.pause()
+            return ActionResult(success=True, action="wait", details="OK")
+
+        _mock_agent_execution(agent)
+        agent._plan = mock_plan
+        agent._act = mock_act
+
+        try:
+            assert agent.start("Mid-action pause test")
+            # Wait briefly for agent to hit PAUSED safely (not FAILED!)
+            deadline = time.time() + 2.0
+            while time.time() < deadline and agent.status != AgentStatus.PAUSED:
+                time.sleep(0.02)
+            assert agent.status == AgentStatus.PAUSED
+
+            # Resume via F8 -> task must continue cleanly to COMPLETED
+            input_gate.pause_controller.resume()
+            agent.resume()
+            agent._thread.join(timeout=2.0)
+            assert agent.status == AgentStatus.COMPLETED
+        finally:
+            input_gate.pause_controller.resume()
+            input_gate.emergency_stop.reset()

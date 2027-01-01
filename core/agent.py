@@ -419,8 +419,17 @@ class Agent:
                 if plan.get("complete", False):
                     break
 
-                # Safety check between iterations
-                input_gate.check_and_raise()
+                # Safety check between iterations:
+                # Emergency stop aborts cleanly; pause blocks safely instead of raising FAILED.
+                input_gate.emergency_stop.check_and_raise()
+                if input_gate.pause_controller.is_paused() or not self._pause_event.is_set():
+                    self._pause_event.wait()
+                    if self._stop_event.is_set():
+                        self._finalize_stopped()
+                        return
+                    input_gate.emergency_stop.check_and_raise()
+                if not input_gate.is_input_allowed():
+                    input_gate.check_and_raise()
 
             if not self._stop_event.is_set():
                 with self._lock:

@@ -512,4 +512,36 @@ Add `pytest.ini` (`testpaths = tests`) so running `pytest` from the repository r
   - Test 2 — Resume (`F8` while paused): **NOT TESTED** (`Ctrl+Alt+F12` was pressed at `14:48:48` before a second `F8` keypress)
   - Test 3 — Emergency Stop (`Ctrl+Alt+F12` at `14:48:48`): **PASS** (immediately transitioned `paused -> stopped`)
   - Test 4 — Cannot restart stopped task (`4s` post-stop window): **PASS** (`FINAL_STATUS_AFTER_STOP_WAIT: stopped`)
-  - Hook & listener teardown: **PASS** (`hook_installed=False`, `estop_running=False`)
+  - **Note:** `WH_KEYBOARD_LL` raw event logging confirmed both `WM_KEYDOWN` (`0x100`) and `WM_KEYUP` (`0x101`, `suppressed=True`) worked physically against `AutoExcel_Test - Google Chrome`.
+
+---
+
+# Critical Pause Bug Found & Fixed During Live Excel Online Test
+
+**Date:** 2027-01-01  
+**Full Test Suite (`C:\Python315\python.exe -m pytest -q --tb=short`):** **300 passed, 0 failed, 0 skipped, 0 warnings in 19.08s** (+1 new regression test)
+
+## 1. Live Discovery & Root Cause
+
+During the supervised `AutoExcel_Test` Pause/Resume run:
+```text
+[14:53:28] RAW F8 DOWN suppressed & queued toggle (wParam=0x100, flags=0x0)
+[14:53:28] HOTKEY: F8 toggle -> PAUSE
+[14:53:28] EVENT: agent_paused -> status=paused
+[14:53:28] RAW F8 UP (wParam=0x101, flags=0x80, suppressed=True)
+[14:53:28] ACTION: hotkey success=True err=
+[14:53:28] EVENT: agent_error -> Input is not allowed
+[14:53:28] FINAL_AGENT_STATUS: failed
+```
+- The physical `F8` hook worked cleanly (both `DOWN` and `UP` detected and suppressed).
+- **Root cause (`core/agent.py`):** Between loop iterations, `Agent._run_loop()` called `input_gate.check_and_raise()`, which threw `RuntimeError("Input is not allowed")` whenever `input_gate.pause_controller.is_paused()` was `True` — crashing a paused task into `FAILED` instead of waiting safely to resume! Once `FAILED`, `should_capture()` returned `False`, so the second `F8` press could never resume the task.
+
+## 2. Fix & Regression Test
+
+- **`core/agent.py`:** Between iterations, check `input_gate.emergency_stop.check_and_raise()` first (clean `STOPPED`), then if `input_gate.pause_controller.is_paused()` or `not self._pause_event.is_set()`, block safely on `self._pause_event.wait()` and re-check stop/emergency stop on wake. Only raise `check_and_raise()` when input is explicitly disabled.
+- **`tests/test_task_lifecycle.py`:** Added `test_pause_mid_iteration_waits_instead_of_failing_task`.
+- Also hardened `safety/controller.py` earlier with a lock-protected `_pending_toggles` counter (preventing coalesced toggles), stale `_f8_held` recovery (`>= 0.75s` quiet gap if a `WM_KEYUP` is ever missed), and optional `set_event_logger()`.
+
+## 3. Next Step
+
+Ask user to clear `A1:B1` (`Product` / `Quantity` written before the mid-action pause) and re-run `stage3_live_pause_resume_excel.py` to complete the full `A1:B5` (`Total = 45`) Pause/Resume verification.
