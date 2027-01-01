@@ -121,3 +121,85 @@ Running `C:\Python315\python.exe -m pytest tests/` before any edits yielded **23
 ## 12. Exact Next Recommended Development Task
 
 Add `pytest.ini` (`testpaths = tests`) and implement a real non-intrusive Windows global hotkey listener for `Ctrl+Alt+F12` (Emergency Stop) and `Ctrl+Alt+F11` (Pause/Resume) in `safety/emergency_stop.py` / `safety/controller.py` (e.g., via Win32 `RegisterHotKey` or `GetAsyncKeyState` polling without synthesizing key presses), wire it in `main.py`, and run a supervised live desktop test with Chrome and a synthetic Excel Online test workbook.
+
+---
+
+# Phase 2 — Independent Code Review, Stability & Repair Validation
+
+**Date:** 2027-01-01  
+**Baseline Reproduced:** `C:\Python315\python.exe -m pytest tests/ -q --tb=short` → **253 passed, 1 warning in 18.49s**  
+**Post-Repair Result:** **262 passed, 1 warning in 19.62s** (+9 new regression tests)
+
+## 1. Review Findings & Confirmed Defects
+
+1. **Duplicate/concurrent `Agent.start()` clobbered active status to `FAILED` (`core/agent.py`):**
+   - Root cause: `Agent.start()` caught `ValueError` from `_validate_start()` in a generic `except Exception:` block and unconditionally set `self.status = AgentStatus.FAILED`. In a 5-thread concurrent start test, this allowed **3 out of 5** threads to start concurrently (`[False, False, True, True, True]`).
+   - Fix: Handled `ValueError` inside `with self._lock:` and only set `AgentStatus.FAILED` when rejecting from `AgentStatus.IDLE`, preserving active/paused/completed/failed states untouched on duplicate starts.
+
+2. **`Agent.start()` could overwrite `STOPPED` with `RUNNING` if stopped during `agent_starting` (`core/agent.py`):**
+   - Root cause: After emitting `agent_starting` outside `self._lock`, `start()` unconditionally promoted `self.status = AgentStatus.RUNNING` and launched the worker.
+   - Fix: Checked `if self._stop_event.is_set() or self.status != AgentStatus.STARTING: return False` under `self._lock` before promoting to `RUNNING`.
+
+3. **`Agent.stop()` from `IDLE` left the UI stuck in `"Stopping..."` (`core/agent.py`):**
+   - Root cause: `stop()` emitted `agent_stopping` unconditionally, but skipped emitting `agent_stopped` when `was_stopped` was `True`.
+   - Fix: Only emit `agent_stopping` when not already `IDLE`/`STOPPED`, and always emit `agent_stopped` after transitioning to `STOPPED`.
+
+4. **`EmergencyStopException` in `Agent._run_loop()` marked agent `FAILED` instead of `STOPPED` (`core/agent.py`):**
+   - Fix: Caught `EmergencyStopException` before `except Exception:` and called `self._finalize_stopped()`.
+
+5. **`ActionExecutor.execute()` retried after `EmergencyStopException` (`automation/actions.py`):**
+   - Root cause: `except Exception:` caught `EmergencyStopException` and retried up to `max_retries` times with backoff delays.
+   - Fix: Caught `EmergencyStopException` immediately and returned `ActionResult(success=False, retry_count=attempt, error=str(exc))` without retrying.
+
+6. **Global safety hotkey listeners were broken/unwired (`safety/emergency_stop.py`, `safety/controller.py`, `main.py`):**
+   - Root cause: `EmergencyStop._listen()` synthesized `ctrl+alt+f12` key presses via `pyautogui` in a loop instead of listening passively, `PauseController` had no hotkey listener, and `main.py`'s `create_agent()` created throwaway local `EmergencyStop()`/`PauseController()` instances disconnected from `safety.input_gate.input_gate`.
+   - Fix: Implemented passive Win32 `GetAsyncKeyState` polling with edge detection and clean thread `join(timeout=1.0)` on shutdown for both `Ctrl+Alt+F12` (`EmergencyStop`) and `Ctrl+Alt+F11` (`PauseController`); wired `input_gate.emergency_stop` and `input_gate.pause_controller` directly to `agent` and started/stopped both listeners in `main.py` (`aboutToQuit`).
+
+7. **Cross-thread GUI logging and lazy provider creation on shutdown (`main.py`):**
+   - Root cause: `_on_action_executed` called `window.log_message()` directly from the worker thread; `_on_about_to_quit()` called `agent.get_provider()`, needlessly instantiating an AI provider on exit when none existed.
+   - Fix: Added `TaskControlSignals.action_logged` signal bridged to `window.log_message` (GUI thread), and inspected `getattr(agent, "_brain", None)` during shutdown without forcing lazy initialization.
+
+8. **Stale `_CallbackHandler` class attributes in OAuth callback waiter (`safety/kilo_oauth.py`):**
+   - Fix: Reset `code`, `state`, `error`, `error_description`, and `iss` to `None` at the start of `wait_for_callback()`.
+
+9. **Broken deprecated `MainWindow.set_progress()` helper (`interface/window.py`):**
+   - Root cause: Called non-existent `self.task_panel.set_progress(value)`.
+   - Fix: Updated to `self.task_panel.progress.setValue(value)`.
+
+## 2. Files Modified (Uncommitted per Git Protection Rules)
+
+- `automation/actions.py`
+- `core/agent.py`
+- `interface/window.py`
+- `main.py`
+- `safety/controller.py`
+- `safety/emergency_stop.py`
+- `safety/kilo_oauth.py`
+- `tests/test_kilo_oauth_bugs.py`
+- `tests/test_safety.py`
+- `tests/test_task_lifecycle.py`
+
+## 3. Regression Tests Added (9 tests)
+
+- `tests/test_safety.py`: `test_emergency_stop_listener_starts_and_stops_cleanly`, `test_pause_listener_starts_and_stops_cleanly`, `test_action_executor_does_not_retry_on_emergency_stop`, `test_focus_guard_blocks_non_chrome_window`
+- `tests/test_task_lifecycle.py`: `test_stop_from_idle_emits_stopped_without_hanging_stopping`, `test_stop_during_starting_prevents_running_overwrite`, `test_emergency_stop_exception_transitions_to_stopped`, `test_concurrent_duplicate_start_allows_exactly_one`
+- `tests/test_kilo_oauth_bugs.py`: `test_wait_for_callback_clears_stale_handler_state`
+
+## 4. Exact Validation Results
+
+- **Full suite:** `C:\Python315\python.exe -m pytest tests/ -q --tb=short` → **262 passed, 1 warning in 19.62s** (0 failed)
+- **Repeated task lifecycle stress test:** `tests/test_task_lifecycle.py` run twice → **41 passed in 3.83s** (Run 1) and **41 passed in 3.83s** (Run 2)
+- **Syntax check (`py_compile`):** Exited `0` on all modified Python modules
+- **Desktop GUI smoke test:** `GUI_SMOKE_EXIT: 0` (window created, shown, verified visible, and closed cleanly)
+- **Git protection:** No commits, pushes, resets, or cleans performed.
+
+## 5. Remaining Limitations & Readiness
+
+- `google.generativeai` still emits a deprecation `FutureWarning` (`ai/providers/gemini.py`).
+- Live end-to-end tests against a real Windows Chrome + Microsoft Excel Online session and live physical `Ctrl+Alt+F12` / `Ctrl+Alt+F11` presses have not yet been executed in this automated run (passive Win32 polling logic was verified via mocked `_is_hotkey_pressed` / `_is_pause_hotkey_pressed`).
+- Live Tesseract OCR binary execution was not exercised (tests use mocked `pytesseract`).
+- **Assessment:** **Safe to proceed** to the next development phase.
+
+## 6. Next Recommended Task
+
+Add `pytest.ini` (`testpaths = tests`) so running `pytest` from the repository root does not scan `.venv/`, migrate `ai/providers/gemini.py` from `google.generativeai` to `google.genai`, and run a supervised live desktop test against Chrome and a synthetic Excel Online workbook (verifying physical `Ctrl+Alt+F12` emergency stop, `Ctrl+Alt+F11` pause/resume, FocusGuard enforcement, and live Tesseract OCR).

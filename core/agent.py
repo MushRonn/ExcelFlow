@@ -15,6 +15,7 @@ from typing import Any, Callable, Optional
 from core.task_manager import TaskManager
 from core.task_state import TaskState, TaskStatus
 from core.events import EventBus, Event
+from safety.emergency_stop import EmergencyStopException
 from safety.input_gate import input_gate
 
 
@@ -205,23 +206,41 @@ class Agent:
         """
         try:
             with self._lock:
-                self._validate_start(instruction)
+                try:
+                    self._validate_start(instruction)
+                except ValueError as exc:
+                    rejection_error = str(exc)
+                    # Only mark FAILED when starting from IDLE with an invalid
+                    # instruction; never overwrite an active, paused, completed,
+                    # or failed state on a rejected/duplicate start.
+                    if self.status == AgentStatus.IDLE:
+                        self.status = AgentStatus.FAILED
+                else:
+                    rejection_error = None
+                    self._current_instruction = instruction.strip()
+                    self._current_task_id = None
+                    self._progress_stage = "Initializing"
+                    self._progress_percent = 0.0
+                    self.status = AgentStatus.STARTING
+                    self._stop_event.clear()
+                    self._pause_event.set()  # ensure not paused
+                    worker = threading.Thread(target=self._run_loop, args=(instruction,), daemon=True)
+                    self._thread = worker
 
-                self._current_instruction = instruction.strip()
-                self._current_task_id = None
-                self._progress_stage = "Initializing"
-                self._progress_percent = 0.0
-                self.status = AgentStatus.STARTING
-                self._stop_event.clear()
-                self._pause_event.set()  # ensure not paused
-                worker = threading.Thread(target=self._run_loop, args=(instruction,), daemon=True)
-                self._thread = worker
+            if rejection_error is not None:
+                self.event_bus.emit(Event("agent_error", {
+                    "error": rejection_error,
+                    "instruction": instruction,
+                }))
+                return False
 
             self.event_bus.emit(Event("agent_starting", {
                 "instruction": self._current_instruction,
             }))
 
             with self._lock:
+                if self._stop_event.is_set() or self.status != AgentStatus.STARTING:
+                    return False
                 self.status = AgentStatus.RUNNING
 
             self.event_bus.emit(Event("agent_started", {
@@ -289,14 +308,14 @@ class Agent:
             was_stopped = self.status in (AgentStatus.IDLE, AgentStatus.STOPPED)
             self.status = AgentStatus.STOPPING
 
-        self.event_bus.emit(Event("agent_stopping", {}))
+        if not was_stopped:
+            self.event_bus.emit(Event("agent_stopping", {}))
 
         self._stop_event.set()
         self._pause_event.set()  # unblock if paused
         with self._lock:
             self.status = AgentStatus.STOPPED
-        if not was_stopped:
-            self.event_bus.emit(Event("agent_stopped", {}))
+        self.event_bus.emit(Event("agent_stopped", {}))
 
     def is_running(self) -> bool:
         return self.status == AgentStatus.RUNNING
@@ -409,6 +428,8 @@ class Agent:
                 self.task_manager.update_status(self._current_task_id, TaskStatus.COMPLETED)
                 self.set_progress("Completed", 100.0)
                 self.event_bus.emit(Event("task_completed", {"task_id": self._current_task_id}))
+        except EmergencyStopException:
+            self._finalize_stopped()
         except Exception as exc:  # noqa: BLE001
             with self._lock:
                 self.status = AgentStatus.FAILED

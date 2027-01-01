@@ -640,3 +640,78 @@ class TestStartupRaceAndTaskPanel:
         # Resuming back to running restores Pause text
         panel.set_running()
         assert panel.pause_button.text() == "Pause"
+
+    def test_stop_from_idle_emits_stopped_without_hanging_stopping(self):
+        """Stopping from IDLE must emit agent_stopped and not emit a dangling agent_stopping."""
+        manager = TaskManager()
+        bus = EventBus()
+        agent = Agent(task_manager=manager, event_bus=bus)
+
+        events = []
+        bus.subscribe("agent_stopping", lambda e: events.append("stopping"))
+        bus.subscribe("agent_stopped", lambda e: events.append("stopped"))
+
+        agent.stop()
+        assert agent.status == AgentStatus.STOPPED
+        assert events == ["stopped"]
+
+    def test_stop_during_starting_prevents_running_overwrite(self):
+        """If stop() is called during agent_starting, start() must not overwrite STOPPED with RUNNING."""
+        manager = TaskManager()
+        bus = EventBus()
+        agent = Agent(task_manager=manager, event_bus=bus)
+        _mock_agent_execution(agent)
+
+        bus.subscribe("agent_starting", lambda e: agent.stop())
+
+        started = agent.start("Task interrupted during start")
+        assert started is False
+        assert agent.status == AgentStatus.STOPPED
+
+    def test_emergency_stop_exception_transitions_to_stopped(self):
+        """EmergencyStopException raised in _run_loop must mark agent STOPPED, not FAILED."""
+        from safety.emergency_stop import EmergencyStopException
+
+        manager = TaskManager()
+        bus = EventBus()
+        agent = Agent(task_manager=manager, event_bus=bus)
+        _mock_agent_execution(agent)
+        agent._plan = lambda instruction, observation: (_ for _ in ()).throw(
+            EmergencyStopException("Emergency stop")
+        )
+
+        assert agent.start("Task hit by estop")
+        agent._thread.join(timeout=2.0)
+        assert agent.status == AgentStatus.STOPPED
+
+    def test_concurrent_duplicate_start_allows_exactly_one(self):
+        """Concurrent start() calls must allow only one task to start."""
+        manager = TaskManager()
+        bus = EventBus()
+        agent = Agent(task_manager=manager, event_bus=bus)
+        gate = threading.Event()
+        _mock_agent_execution(agent, block_event=gate)
+
+        results = []
+        lock = threading.Lock()
+        barrier = threading.Barrier(5)
+
+        def worker():
+            barrier.wait()
+            ok = agent.start("Concurrent task")
+            with lock:
+                results.append(ok)
+
+        threads = [threading.Thread(target=worker) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=2.0)
+
+        gate.set()
+        agent.stop()
+        if agent._thread:
+            agent._thread.join(timeout=2.0)
+
+        assert results.count(True) == 1
+        assert results.count(False) == 4

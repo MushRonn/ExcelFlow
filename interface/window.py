@@ -208,4 +208,4 @@ class MainWindow(QMainWindow):
 
     def set_progress(self, value: int) -> None:
         """Deprecated: use set_progress_stage() instead."""
-        self.task_panel.set_progress(value)
+        self.task_panel.progress.setValue(value)

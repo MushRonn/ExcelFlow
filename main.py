@@ -77,15 +77,10 @@ def create_agent(
     task_manager = TaskManager()
     event_bus = EventBus()
 
-    # Safety systems
-    emergency_stop = EmergencyStop()
-    pause_controller = PauseController()
-
-    # Wire safety callbacks
-    emergency_stop.register_callback(lambda: print("EMERGENCY STOP TRIGGERED"))
-    pause_controller.register_callback(
-        lambda paused: print(f"{'Paused' if paused else 'Resumed'}")
-    )
+    # Safety systems: use the shared global input_gate instances so
+    # EmergencyStop and PauseController actually gate all automation.
+    emergency_stop = input_gate.emergency_stop
+    pause_controller = input_gate.pause_controller
 
     # Configure agent
     config = AgentConfig(
@@ -107,6 +102,19 @@ def create_agent(
         model=model,
         api_key=api_key,
     )
+
+    # Wire safety callbacks to agent
+    emergency_stop.register_callback(lambda: print("EMERGENCY STOP TRIGGERED"))
+    emergency_stop.register_callback(agent.stop)
+
+    def _on_global_pause_toggle(paused: bool) -> None:
+        print(f"{'Paused' if paused else 'Resumed'}")
+        if paused:
+            agent.pause()
+        else:
+            agent.resume()
+
+    pause_controller.register_callback(_on_global_pause_toggle)
 
     return agent
 
@@ -135,6 +143,7 @@ class TaskControlSignals(QObject):
     agent_completed = Signal(str)  # task_id
     agent_failed = Signal(str)     # error message
     progress_changed = Signal(str, float)  # stage, percent
+    action_logged = Signal(str, str)       # message, level
 
 
 def _run_kilo_oauth_flow(provider, signals: KiloOAuthSignals) -> None:
@@ -255,9 +264,9 @@ def main() -> None:
         result = event.data.get("result")
         if result:
             if result.success:
-                window.log_message(f"Action: {result.action} - OK", "INFO")
+                task_signals.action_logged.emit(f"Action: {result.action} - OK", "INFO")
             else:
-                window.log_message(f"Action: {result.action} - {result.error}", "WARNING")
+                task_signals.action_logged.emit(f"Action: {result.action} - {result.error}", "WARNING")
 
     # Connect agent event bus to signal bridges
     agent.event_bus.subscribe("agent_starting", _on_agent_starting)
@@ -286,6 +295,7 @@ def main() -> None:
     task_signals.agent_completed.connect(lambda _: window.set_completed())
     task_signals.agent_failed.connect(window.set_failed)
     task_signals.progress_changed.connect(window.set_progress_stage)
+    task_signals.action_logged.connect(window.log_message)
 
     # Connect UI signals to agent
     def on_task_start(instruction: str):
@@ -296,6 +306,10 @@ def main() -> None:
             window.log_message("Cannot start task with empty instruction", "ERROR")
             window.set_failed("Task instruction cannot be empty")
             return
+
+        # Clear any previous emergency stop/pause when user explicitly starts a new task
+        input_gate.emergency_stop.reset()
+        input_gate.pause_controller.resume()
 
         success = agent.start(instruction)
         if not success:
@@ -316,6 +330,7 @@ def main() -> None:
     def on_task_stop():
         """Handle Emergency Stop from the UI."""
         window.log_message("Emergency stop triggered")
+        input_gate.emergency_stop.trigger()
         agent.stop()
 
     def on_settings_changed(settings: dict):
@@ -375,11 +390,19 @@ def main() -> None:
     # Set API keys in environment if provided via settings
     # (They should already be set via .env or environment variables)
 
+    # Start passive global hotkey listeners (Ctrl+Alt+F12 / Ctrl+Alt+F11)
+    input_gate.emergency_stop.start_listener()
+    input_gate.pause_controller.start_listener()
+
     def _on_about_to_quit():
-        """Clean up active OAuth listener and agent on application shutdown."""
-        provider = agent.get_provider()
-        if hasattr(provider, "oauth_client") and hasattr(provider.oauth_client, "_shutdown_server"):
-            provider.oauth_client._shutdown_server()
+        """Clean up hotkey listeners, active OAuth listener, and agent on shutdown."""
+        input_gate.emergency_stop.stop_listener()
+        input_gate.pause_controller.stop_listener()
+        brain = getattr(agent, "_brain", None)
+        provider = getattr(brain, "provider", None) if brain is not None else None
+        if provider is not None and hasattr(provider, "oauth_client"):
+            if hasattr(provider.oauth_client, "_shutdown_server"):
+                provider.oauth_client._shutdown_server()
         agent.stop()
 
     app.aboutToQuit.connect(_on_about_to_quit)

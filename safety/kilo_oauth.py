@@ -450,6 +450,12 @@ class KiloOAuthClient:
         if self._server is None:
             raise KiloOAuthError("No callback server bound. Call start_authorization_flow() first.")
 
+        # Reset shared handler fields before waiting for a new callback
+        _CallbackHandler.code = None
+        _CallbackHandler.state = None
+        _CallbackHandler.error = None
+        _CallbackHandler.error_description = None
+        _CallbackHandler.iss = None
         self._callback_event = threading.Event()
         _CallbackHandler.received_event = self._callback_event
         self._serving = True

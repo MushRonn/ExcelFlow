@@ -6,10 +6,29 @@ Triggered by Ctrl+Alt+F12 hotkey.
 
 from __future__ import annotations
 
+import ctypes
+import sys
 import threading
+import time
 from typing import Callable, Optional
 
-import pyautogui
+
+# Win32 virtual-key codes for Ctrl+Alt+F12
+_VK_CONTROL = 0x11
+_VK_MENU = 0x12
+_VK_F12 = 0x7B
+
+
+def _is_hotkey_pressed(vk_key: int) -> bool:
+    """Return True if Ctrl+Alt+<vk_key> is currently held down on Windows."""
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    return bool(
+        (user32.GetAsyncKeyState(_VK_CONTROL) & 0x8000)
+        and (user32.GetAsyncKeyState(_VK_MENU) & 0x8000)
+        and (user32.GetAsyncKeyState(vk_key) & 0x8000)
+    )
 
 
 class EmergencyStop:
@@ -31,7 +50,7 @@ class EmergencyStop:
         """Trigger the emergency stop."""
         with self._lock:
             self._stopped = True
-        for callback in self._callbacks:
+        for callback in list(self._callbacks):
             try:
                 callback()
             except Exception:  # noqa: BLE001
@@ -47,31 +66,39 @@ class EmergencyStop:
         self._callbacks.append(callback)
 
     def start_listener(self) -> None:
-        """Start listening for the emergency stop hotkey."""
-        if self._running:
-            return
-        self._running = True
-        self._listener_thread = threading.Thread(target=self._listen, daemon=True)
-        self._listener_thread.start()
+        """Start listening passively for the emergency stop hotkey (Ctrl+Alt+F12)."""
+        with self._lock:
+            if self._running:
+                return
+            self._running = True
+            self._listener_thread = threading.Thread(
+                target=self._listen,
+                name="EmergencyStopListener",
+                daemon=True,
+            )
+            self._listener_thread.start()
 
     def stop_listener(self) -> None:
-        """Stop the hotkey listener."""
-        self._running = False
+        """Stop the hotkey listener and wait briefly for it to exit."""
+        with self._lock:
+            self._running = False
+            thread = self._listener_thread
+            self._listener_thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
 
     def _listen(self) -> None:
-        """Listen for the emergency stop hotkey."""
-        import time
+        """Passively poll for Ctrl+Alt+F12 without synthesizing key presses."""
+        was_pressed = False
         while self._running:
             try:
-                pyautogui.keyDown("ctrl")
-                pyautogui.keyDown("alt")
-                pyautogui.keyDown("f12")
-                pyautogui.keyUp("f12")
-                pyautogui.keyUp("alt")
-                pyautogui.keyUp("ctrl")
+                pressed = _is_hotkey_pressed(_VK_F12)
+                if pressed and not was_pressed:
+                    self.trigger()
+                was_pressed = pressed
             except Exception:  # noqa: BLE001
                 pass
-            time.sleep(0.1)
+            time.sleep(0.05)
 
     def check_and_raise(self) -> None:
         """Check if emergency stop has been triggered and raise if so."""

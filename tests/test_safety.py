@@ -184,3 +184,58 @@ class TestActionValidator:
         )
         is_valid, error = validator.validate(action)
         assert not is_valid
+
+
+class TestPhase2SafetyRegressions:
+    """Regression tests from Phase 2 independent code review."""
+
+    def test_emergency_stop_listener_starts_and_stops_cleanly(self):
+        """Listener thread exits cleanly and never synthesizes pyautogui key presses."""
+        from unittest.mock import patch
+
+        estop = EmergencyStop()
+        with patch("safety.emergency_stop._is_hotkey_pressed", return_value=False):
+            estop.start_listener()
+            assert estop._listener_thread is not None
+            assert estop._listener_thread.is_alive()
+            estop.stop_listener()
+            assert estop._listener_thread is None
+            assert not estop._running
+
+    def test_pause_listener_starts_and_stops_cleanly(self):
+        """PauseController listener thread starts and exits cleanly."""
+        from unittest.mock import patch
+
+        pc = PauseController()
+        with patch("safety.controller._is_pause_hotkey_pressed", return_value=False):
+            pc.start_listener()
+            assert pc._listener_thread is not None
+            assert pc._listener_thread.is_alive()
+            pc.stop_listener()
+            assert pc._listener_thread is None
+            assert not pc._running
+
+    def test_action_executor_does_not_retry_on_emergency_stop(self):
+        """EmergencyStopException must halt execution immediately with retry_count == 0."""
+        from unittest.mock import patch
+        from automation.actions import ActionExecutor
+
+        executor = ActionExecutor()
+        with patch("automation.actions.input_gate.check_and_raise", side_effect=EmergencyStopException("Stopped")):
+            result = executor.execute({"type": "click_cell", "target": "A1", "max_retries": 3})
+
+        assert not result.success
+        assert result.retry_count == 0
+        assert "Stopped" in (result.error or "")
+
+    def test_focus_guard_blocks_non_chrome_window(self):
+        """FocusGuard rejects input when an unintended window is focused."""
+        from unittest.mock import patch
+
+        fg = FocusGuard("Chrome")
+        with patch.object(fg, "get_active_window_title", return_value="Notepad"):
+            assert fg.is_chrome_focused() is False
+            assert fg.verify_focus(require_chrome=True) is False
+        with patch.object(fg, "get_active_window_title", return_value="Excel - Google Chrome"):
+            assert fg.is_chrome_focused() is True
+            assert fg.verify_focus(require_chrome=True) is True

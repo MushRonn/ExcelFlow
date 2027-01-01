@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 from core.action_types import Action, ActionType
 from core.agent import ActionResult
+from safety.emergency_stop import EmergencyStopException
 from safety.input_gate import input_gate
 from safety.focus_guard import focus_guard
 from safety.action_validator import action_validator
@@ -79,6 +80,11 @@ class ActionExecutor:
 
                 result.success = True
                 result.details = f"Action {action_type} completed successfully"
+                result.retry_count = attempt
+                return result
+
+            except EmergencyStopException as exc:
+                result.error = str(exc)
                 result.retry_count = attempt
                 return result
 

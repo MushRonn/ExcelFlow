@@ -532,3 +532,32 @@ class TestAgentReconfiguration:
         from ai.providers.claude import ClaudeProvider
         assert isinstance(brain2.provider, ClaudeProvider)
         assert brain1 is not brain2
+
+
+class TestCallbackStateReset:
+    """Ensure stale class attributes on _CallbackHandler cannot leak between flows."""
+
+    def test_wait_for_callback_clears_stale_handler_state(self):
+        from safety.kilo_oauth import _CallbackHandler
+
+        client = KiloOAuthClient(client_id="test-client")
+        _CallbackHandler.code = "stale-code"
+        _CallbackHandler.state = "stale-state"
+        _CallbackHandler.error = "stale-error"
+        _CallbackHandler.error_description = "stale-desc"
+        _CallbackHandler.iss = "https://stale.example"
+
+        url, state = client.start_authorization_flow()
+        try:
+            assert "127.0.0.1%3A" in url
+            with pytest.raises(KiloOAuthError, match="timed out"):
+                client.wait_for_callback(state, timeout_seconds=0.05)
+        finally:
+            client._shutdown_server()
+
+        assert _CallbackHandler.code is None
+        assert _CallbackHandler.state is None
+        assert _CallbackHandler.error is None
+        assert _CallbackHandler.error_description is None
+        assert _CallbackHandler.iss is None
+        assert client._server is None
