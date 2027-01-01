@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import sys
 import threading
+import time
 from ctypes import wintypes
 from typing import Callable, Optional
 
@@ -116,7 +117,14 @@ class PauseController:
         self._running = False
         self._f8_held = False
         self._f8_suppressed_down = False
+        self._last_f8_event_time: float = 0.0
+        self._pending_toggles = 0
         self._toggle_event = threading.Event()
+        self._event_logger: Optional[Callable[[str], None]] = None
+
+    def set_event_logger(self, logger: Optional[Callable[[str], None]]) -> None:
+        """Optional diagnostic logger for low-level F8 hook events."""
+        self._event_logger = logger
 
     @property
     def hook_installed(self) -> bool:
@@ -188,21 +196,41 @@ class PauseController:
         if not (is_down or is_up):
             return False
 
+        now = time.monotonic()
+        logger = self._event_logger
+
         if is_up:
             was_suppressed = self._f8_suppressed_down
             self._f8_held = False
             self._f8_suppressed_down = False
+            self._last_f8_event_time = now
+            if logger:
+                logger(f"RAW F8 UP (wParam={hex(w_param)}, flags={hex(flags)}, suppressed={was_suppressed})")
             return was_suppressed
 
         # Ignore modifier chords such as Ctrl+F8, Alt+F8, Shift+F8, Win+F8
         if modifier_held is None:
             modifier_held = _is_modifier_held()
         if modifier_held:
+            if logger:
+                logger(f"RAW F8 DOWN ignored (modifier held, wParam={hex(w_param)}, flags={hex(flags)})")
             return False
 
-        # Repeated keydown while F8 is already held: suppress without re-toggling
+        # Repeated keydown while F8 is already held: suppress without re-toggling.
+        # Safety recovery: if a previous WM_KEYUP was lost (e.g., laptop Fn/firmware),
+        # a quiet gap >= 0.75s exceeds Windows auto-repeat delay, so treat it as a
+        # brand-new press instead of permanently locking out F8.
         if self._f8_held:
-            return self._f8_suppressed_down
+            gap = now - self._last_f8_event_time
+            if gap < 0.75:
+                self._last_f8_event_time = now
+                if logger:
+                    logger(f"RAW F8 DOWN suppressed (held repeat, gap={gap:.3f}s)")
+                return self._f8_suppressed_down
+            if logger:
+                logger(f"RAW F8 DOWN resetting stale _f8_held (gap={gap:.3f}s, missed WM_KEYUP?)")
+            self._f8_held = False
+            self._f8_suppressed_down = False
 
         # Only capture/suppress F8 when AutoExcel is in a capturable state
         try:
@@ -211,11 +239,18 @@ class PauseController:
             capture = False
 
         if not capture:
+            if logger:
+                logger(f"RAW F8 DOWN passed through (should_capture=False)")
             return False
 
         self._f8_held = True
         self._f8_suppressed_down = True
+        self._last_f8_event_time = now
+        with self._lock:
+            self._pending_toggles += 1
         self._toggle_event.set()
+        if logger:
+            logger(f"RAW F8 DOWN suppressed & queued toggle (wParam={hex(w_param)}, flags={hex(flags)})")
         return True
 
     def start_listener(self) -> None:
@@ -229,6 +264,8 @@ class PauseController:
             self._hook_error = None
             self._f8_held = False
             self._f8_suppressed_down = False
+            self._last_f8_event_time = 0.0
+            self._pending_toggles = 0
             self._toggle_event.clear()
 
             self._notifier_thread = threading.Thread(
@@ -281,8 +318,12 @@ class PauseController:
             self._toggle_event.wait(timeout=0.2)
             if not self._running:
                 break
-            if self._toggle_event.is_set():
-                self._toggle_event.clear()
+            while self._running:
+                with self._lock:
+                    if self._pending_toggles <= 0:
+                        self._toggle_event.clear()
+                        break
+                    self._pending_toggles -= 1
                 self.toggle()
 
     def _listen(self) -> None:

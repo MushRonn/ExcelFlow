@@ -520,3 +520,72 @@ class TestStrictExcelFocusGuard:
         pc.toggle()
         pc.toggle()
         assert agent.status == AgentStatus.STOPPED
+
+    def test_two_consecutive_f8_presses_pause_then_resume_agent(self):
+        """Two consecutive F8 presses (down/up, down/up) transition RUNNING -> PAUSED -> RUNNING."""
+        import threading
+        import time
+        from core.task_manager import TaskManager
+        from core.events import EventBus
+        from core.agent import Agent, AgentStatus
+        from safety.controller import _VK_F8, _WM_KEYDOWN, _WM_KEYUP
+
+        manager = TaskManager()
+        bus = EventBus()
+        agent = Agent(task_manager=manager, event_bus=bus, provider_name="kilo")
+        gate = threading.Event()
+        transitions = []
+        bus.subscribe("agent_paused", lambda e: transitions.append("PAUSED"))
+        bus.subscribe("agent_resumed", lambda e: transitions.append("RESUMED"))
+
+        def mock_plan(instruction, observation):
+            gate.wait(timeout=5.0)
+            return {"action": None, "complete": True}
+
+        agent._observe = lambda: {"image_path": "", "analysis": {}}
+        agent._plan = mock_plan
+        agent._get_brain = lambda: type("B", (), {"provider": object(), "plan_next_action": mock_plan})()
+
+        pc = PauseController(should_capture=lambda: agent.is_running() or agent.is_paused())
+        pc.register_callback(lambda paused: agent.pause() if paused else agent.resume())
+        pc.start_listener()
+        try:
+            assert agent.start("Two F8 presses test")
+            assert agent.status == AgentStatus.RUNNING
+
+            # Press 1: down + up -> PAUSED
+            assert pc.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=False) is True
+            assert pc.handle_key_event(_VK_F8, _WM_KEYUP, modifier_held=False) is True
+            time.sleep(0.1)
+            assert agent.status == AgentStatus.PAUSED
+
+            # Press 2: down + up -> RUNNING
+            assert pc.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=False) is True
+            assert pc.handle_key_event(_VK_F8, _WM_KEYUP, modifier_held=False) is True
+            time.sleep(0.1)
+            assert agent.status == AgentStatus.RUNNING
+
+            assert transitions == ["PAUSED", "RESUMED"]
+        finally:
+            agent.stop()
+            gate.set()
+            if agent._thread:
+                agent._thread.join(timeout=2.0)
+            pc.stop_listener()
+
+    def test_stale_f8_held_recovers_if_keyup_missed(self):
+        """If a WM_KEYUP is lost, a new F8 press after the quiet gap still toggles."""
+        from unittest.mock import patch
+        from safety.controller import _VK_F8, _WM_KEYDOWN
+
+        pc = PauseController(should_capture=lambda: True)
+        with patch("safety.controller.time.monotonic", side_effect=[10.0, 10.05, 11.0]):
+            # Initial press at t=10.0
+            assert pc.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=False) is True
+            assert pc._pending_toggles == 1
+            # Auto-repeat at t=10.05 (gap 0.05s) -> suppressed, NOT toggled
+            assert pc.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=False) is True
+            assert pc._pending_toggles == 1
+            # New press at t=11.0 (gap 0.95s, missed WM_KEYUP) -> resets and toggles
+            assert pc.handle_key_event(_VK_F8, _WM_KEYDOWN, modifier_held=False) is True
+            assert pc._pending_toggles == 2
